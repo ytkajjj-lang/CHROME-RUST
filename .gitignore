@@ -1,0 +1,19 @@
+# Сборочные артефакты Rust
+/target/
+**/*.rs.bk
+*.pdb
+*.ilk
+*.exp
+
+# Локальные инструменты сборки (Windows SDK import-библиотеки и т.п.)
+/.buildtools/
+
+# Временные файлы тестов и отчётов
+/tmp/
+/test-artifacts/
+/dist/
+
+# Логи и локальные профили
+*.log
+.env
+.env.*
