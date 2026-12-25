@@ -1,49 +1,49 @@
 {
   "schema": 1,
-  "version": "0.1.0-beta.6",
+  "version": "0.1.0-beta.7",
   "platforms": {
     "windows-x64": {
       "portable": {
-        "name": "Chrome-Rust-CEF-0.1.0-beta.6-windows-x64.zip",
-        "size": 201430127,
-        "sha256": "08c925949733e761fcddfd19be448c0c60cde3ba6918323ad32dd91337ae8beb"
+        "name": "Chrome-Rust-CEF-0.1.0-beta.7-windows-x64.zip",
+        "size": 201430891,
+        "sha256": "0dc71b605a82512ba41acc5eab7e72c90e19a024fb8378c2019f4e0e69563a5a"
       },
       "portable_checksum": {
         "name": "SHA256SUMS-x64.txt",
         "size": 111,
-        "sha256": "7c4e8a329f28a5a651c4ebfb0147731f9c851bbd69ec2bb579c1f87720ae80fd"
+        "sha256": "9435da20c6d9633e5c8b76002fc062d16d52d61b8df77962da5a0a20a3516a0e"
       },
       "primary": {
-        "name": "Chrome-Rust-CEF-0.1.0-beta.6-Setup-x64.exe",
-        "size": 144234937,
-        "sha256": "bf5f82521bfef98a49da6279361be1d55a80df13e6eb517f41eaf18694194308"
+        "name": "Chrome-Rust-CEF-0.1.0-beta.7-Setup-x64.exe",
+        "size": 144216231,
+        "sha256": "f185737f358a6572afe67d107d122ed6a72ab096a70687f95b141436507e603c"
       },
       "primary_checksum": {
         "name": "SHA256-Setup-x64.txt",
         "size": 109,
-        "sha256": "a6035f18da6f999585d9c1a6253e041756cddd4acd77bf126aed7292f535df45"
+        "sha256": "3508f69e89721b8b57d6c889d0dceb616ef1776807049430fc0564432d6f04d8"
       }
     },
     "windows-x86": {
       "portable": {
-        "name": "Chrome-Rust-CEF-0.1.0-beta.6-windows-x86.zip",
-        "size": 178354970,
-        "sha256": "19132cbd26531942a0c36f54a22f184420f8158a4feb37a6a6fed534062aaa13"
+        "name": "Chrome-Rust-CEF-0.1.0-beta.7-windows-x86.zip",
+        "size": 178354471,
+        "sha256": "5f6fce3f26fd75a6ad0d5e302d49483f0abbd56d7d90659bdbafb5dca254f1b9"
       },
       "portable_checksum": {
         "name": "SHA256SUMS-x86.txt",
         "size": 111,
-        "sha256": "ac8ff559abf1e5e446a282c82babcdfdb792f36d1bd4f96a0dd7b87807cb5ed6"
+        "sha256": "59dcd110aba7760aa175ff3eb1a330b8d1b3d617c19b2528f52f192e8f53ede0"
       },
       "primary": {
-        "name": "Chrome-Rust-CEF-0.1.0-beta.6-Setup-x86.exe",
-        "size": 131022204,
-        "sha256": "d84f9d72e86c8c091c1bc05356abef161fbf5e3dd9495465e6561bc1a7f21a18"
+        "name": "Chrome-Rust-CEF-0.1.0-beta.7-Setup-x86.exe",
+        "size": 131026311,
+        "sha256": "9e1fdd9256ed3d77072f0f24653b4cdea74d6ac1689369031824343c7e2687d4"
       },
       "primary_checksum": {
         "name": "SHA256-Setup-x86.txt",
         "size": 109,
-        "sha256": "86b085b652480427a5bc20586a118a9aff617697bbcae1fea0da69db7cde6627"
+        "sha256": "99a651421244c472ef498d750ed825e7bbb8e564422404022c117bfed0694400"
       }
     }
   }
