@@ -1,7 +1,7 @@
 //! Local CEF diagnostics and explicit current-profile privacy actions.
 //! No remote reputation queries, cookie enumeration, profile-file access,
 //! certificate exceptions, command-line flags or security preference changes.
-use crate::lifecycle::CommitProof;
+use crate::lifecycle::{CommitProof, NavigationObservation};
 use cef::*;
 use std::cell::RefCell;
 use std::sync::mpsc::{self, Receiver, SyncSender};
@@ -26,14 +26,12 @@ pub fn hardware_acceleration_pref() -> Option<bool> {
     Some(value.bool() != 0)
 }
 
-/// The visible entry is queried on the UI thread, not inferred from the address
-/// bar, page title, subframe, HTTP scheme alone, or a previous tab. This is a
-/// snapshot of transport information, never a site reputation verdict.
-pub(super) fn page_security(
+/// Actual main frame plus visible navigation entry for a stable HTTP(S) URL,
+/// not the editable address or a cached prior page. Not transport proof.
+fn current_entry(
     browser: &Browser,
-    proof: &RefCell<CommitProof>,
     expected_url: &str,
-) -> Option<String> {
+) -> Option<(Url, NavigationEntry, String, String)> {
     if currently_on(ThreadId::UI) == 0
         || !crate::navigation::is_allowed_navigation_url(expected_url)
     {
@@ -55,13 +53,46 @@ pub(super) fn page_security(
         .filter(|e| e.is_valid() != 0)?;
     let frame_url = CefString::from(&frame.url()).to_string();
     let visible_url = CefString::from(&entry.url()).to_string();
-    let loading = browser.is_loading() != 0;
-    if !proof
-        .borrow()
-        .matches_page(expected_url, &frame_url, &visible_url, loading)
-    {
+    if browser.is_loading() != 0 || frame_url != expected_url || visible_url != expected_url {
         return None;
     }
+    Some((url, entry, frame_url, visible_url))
+}
+
+/// The exact transport proof still requires a successful committed main-frame
+/// response. Same-document changes must not inherit an older TLS verdict.
+fn confirmed_entry(
+    browser: &Browser,
+    proof: &RefCell<CommitProof>,
+    expected_url: &str,
+) -> Option<(Url, NavigationEntry, NavigationObservation)> {
+    let (url, entry, frame_url, visible_url) = current_entry(browser, expected_url)?;
+    let proof = proof.try_borrow().ok()?;
+    if !proof.matches_page(expected_url, &frame_url, &visible_url, false) {
+        return None;
+    }
+    Some((url, entry, proof.confirmed_observation()?))
+}
+
+/// An explicitly requested current-tab Media snapshot can also observe a
+/// stable SPA/hash document. It never uses or returns old security proof.
+pub(super) fn media_document_token(
+    browser: &Browser,
+    proof: &RefCell<CommitProof>,
+    expected_url: &str,
+) -> Option<u64> {
+    let _ = current_entry(browser, expected_url)?;
+    proof.try_borrow().ok()?.media_token()
+}
+
+/// The visible entry is queried on the UI thread. This is a snapshot of
+/// transport information, never a site reputation verdict or network probe.
+pub(super) fn page_security(
+    browser: &Browser,
+    proof: &RefCell<CommitProof>,
+    expected_url: &str,
+) -> Option<String> {
+    let (url, entry, observation) = confirmed_entry(browser, proof, expected_url)?;
     // Chromium's security display formatter handles IDN. Input is only the
     // parsed tuple origin, not userinfo, path, query, or fragment. Never use
     // the formatted display value as a navigation target or authorization key.
@@ -70,9 +101,12 @@ pub(super) fn page_security(
     if formatted.is_empty() || formatted.chars().any(char::is_control) {
         return None;
     }
+    let ssl = (url.scheme() == "https")
+        .then(|| entry.sslstatus())
+        .flatten();
     let transport = if url.scheme() == "http" {
         "HTTP: соединение не зашифровано TLS."
-    } else if let Some(ssl) = entry.sslstatus() {
+    } else if let Some(ssl) = &ssl {
         // EV and revocation-checking-enabled flags are informational, not
         // certificate errors. Other/unknown flags are conservatively not a
         // verified ordinary certificate; don't convert them to a reputation.
@@ -90,9 +124,39 @@ pub(super) fn page_security(
     } else {
         "HTTPS: сведения о состоянии TLS недоступны."
     };
+    let status = entry.http_status_code();
+    let status = if (100..=599).contains(&status) {
+        status.to_string()
+    } else {
+        "неизвестно".into()
+    };
+    let tls = if url.scheme() == "https" {
+        let version = ssl
+            .as_ref()
+            .map(ImplSslstatus::sslversion)
+            .map(tls_version)
+            .unwrap_or("неизвестно");
+        format!("\nВерсия SSL/TLS по CEF: {version}.")
+    } else {
+        String::new()
+    };
+    let elapsed = observation.elapsed.as_millis();
     Some(format!(
-        "Сайт: {formatted}\n{transport}\nЭто снимок состояния соединения, а не проверка безопасности сайта, файлов или репутации."
+        "Сайт: {formatted}\n{transport}\nHTTP-статус основного документа: {status}.{tls}\nНаблюдаемая длительность загрузки: {elapsed} мс (от последнего допуска основного перехода до завершения загрузки).\nЭто не DNS, RTT или скорость сети.\nЭто снимок состояния соединения, а не проверка безопасности сайта, файлов или репутации."
     ))
+}
+
+fn tls_version(version: SslVersion) -> &'static str {
+    match version {
+        SslVersion::SSL2 => "SSL 2",
+        SslVersion::SSL3 => "SSL 3",
+        SslVersion::TLS1 => "TLS 1.0",
+        SslVersion::TLS1_1 => "TLS 1.1",
+        SslVersion::TLS1_2 => "TLS 1.2",
+        SslVersion::TLS1_3 => "TLS 1.3",
+        SslVersion::QUIC => "QUIC (отметка CEF)",
+        _ => "неизвестно",
+    }
 }
 
 /// A completion signal, not the synchronous acceptance of an operation.

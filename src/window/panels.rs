@@ -38,31 +38,56 @@ impl Window {
         );
         self.state.relayout();
     }
-    pub fn set_downloads(&self, views: &[DownloadView]) {
+    pub fn set_downloads(&self, views: &[Rc<DownloadView>]) {
         if self.state.panel.get() != Panel::Downloads {
             return;
         }
         let s = &self.state;
-        let mask = |v: &DownloadView| {
-            u8::from(v.can_pause)
-                | u8::from(v.can_resume) << 1
-                | u8::from(v.can_cancel) << 2
-                | u8::from(!v.active && !v.path.is_empty()) << 3
+        // The common case is progress on one transfer while many completed
+        // rows retain their native identity and captions. Do not reconcile
+        // every HWND, allocate two maps/sets or touch the viewport for this.
+        let same_topology = {
+            let rows = s.panel_rows.borrow();
+            rows.len() == views.len()
+                && rows
+                    .iter()
+                    .zip(views)
+                    .all(|(r, v)| r.key == v.control_key())
         };
-        let desired: Vec<_> = views
-            .iter()
-            .map(|v| ((v.id, mask(v)), format!("{} · {}", v.label, v.detail)))
-            .collect();
+        if same_topology {
+            let mut changed = Vec::new();
+            {
+                let mut rows = s.panel_rows.borrow_mut();
+                for (row, view) in rows.iter_mut().zip(views) {
+                    if row
+                        .download_view
+                        .as_ref()
+                        .is_some_and(|v| Rc::ptr_eq(v, view))
+                    {
+                        continue;
+                    }
+                    if row
+                        .download_view
+                        .as_ref()
+                        .is_none_or(|v| v.caption != view.caption)
+                    {
+                        changed.push((row.controls[0], view.clone()));
+                    }
+                    row.download_view = Some(view.clone());
+                }
+            }
+            // No borrow of panel state while changing real native captions.
+            for (h, view) in changed {
+                set_text(h, &view.caption);
+            }
+            return;
+        }
         let previous = mem::take(&mut *s.panel_rows.borrow_mut());
-        let geometry_changed = previous.len() != desired.len()
-            || previous
-                .iter()
-                .zip(&desired)
-                .any(|(row, wanted)| row.key != wanted.0);
         let mut reusable: BTreeMap<_, _> = previous.into_iter().map(|row| (row.key, row)).collect();
         // Drop only changed/retired rows before creating their replacements;
-        // a progress update in one active transfer must not rebuild 200 settled HWNDs.
-        let wanted: std::collections::BTreeSet<_> = desired.iter().map(|(key, _)| *key).collect();
+        // stable rows retain native identity and ordering by exact item/action key.
+        let wanted: std::collections::BTreeSet<_> =
+            views.iter().map(|view| view.control_key()).collect();
         reusable.retain(|key, row| {
             if wanted.contains(key) {
                 true
@@ -73,28 +98,37 @@ impl Window {
                 false
             }
         });
-        let mut rows = Vec::with_capacity(desired.len());
-        for (v, (key, title)) in views.iter().zip(desired) {
+        let mut rows = Vec::with_capacity(views.len());
+        for view in views {
+            let key = view.control_key();
             if let Some(mut row) = reusable.remove(&key) {
-                if row.cached_caption.as_deref() != Some(title.as_str()) {
-                    set_text(row.controls[0], &title);
-                    row.cached_caption = Some(title);
+                if row
+                    .download_view
+                    .as_ref()
+                    .is_none_or(|v| !Rc::ptr_eq(v, view) && v.caption != view.caption)
+                {
+                    set_text(row.controls[0], &view.caption);
                 }
+                row.download_view = Some(view.clone());
                 rows.push(row);
                 continue;
             }
-            let Ok(h) = s.dynamic(&title, Command::OpenDownloadFolder(v.id)) else {
+            let Ok(h) = s.dynamic(&view.caption, Command::OpenDownloadFolder(view.id)) else {
                 break;
             };
             let mut controls = vec![h];
             for (enabled, text, cmd) in [
-                (v.can_pause, "Пауза", Command::PauseDownload(v.id)),
-                (v.can_resume, "Продолжить", Command::ResumeDownload(v.id)),
-                (v.can_cancel, "Отмена", Command::CancelDownload(v.id)),
+                (view.can_pause, "Пауза", Command::PauseDownload(view.id)),
                 (
-                    !v.active && !v.path.is_empty(),
+                    view.can_resume,
+                    "Продолжить",
+                    Command::ResumeDownload(view.id),
+                ),
+                (view.can_cancel, "Отмена", Command::CancelDownload(view.id)),
+                (
+                    !view.active && view.folder_available,
                     "Папка",
-                    Command::OpenDownloadFolder(v.id),
+                    Command::OpenDownloadFolder(view.id),
                 ),
             ] {
                 if enabled && let Ok(h) = s.dynamic(text, cmd) {
@@ -105,7 +139,7 @@ impl Window {
                 key,
                 controls,
                 stable_url: None,
-                cached_caption: Some(title),
+                download_view: Some(view.clone()),
             });
         }
         for row in reusable.into_values() {
@@ -116,9 +150,7 @@ impl Window {
         s.panel_offset
             .set(s.panel_offset.get().min(rows.len().saturating_sub(1)));
         *s.panel_rows.borrow_mut() = rows;
-        if geometry_changed {
-            s.relayout();
-        }
+        s.relayout();
     }
     pub fn set_bookmarks(&self, views: &[(String, String)]) {
         let s = &self.state;
@@ -205,7 +237,7 @@ impl Window {
                     key: (i as u64, 0),
                     controls: vec![h],
                     stable_url: Some(entry.url),
-                    cached_caption: None,
+                    download_view: None,
                 });
             }
         }
@@ -327,7 +359,7 @@ impl State {
                         key: ((start + i) as u64, 0),
                         controls: vec![h],
                         stable_url: Some(url),
-                        cached_caption: None,
+                        download_view: None,
                     });
                 }
             }

@@ -52,6 +52,7 @@ pub enum UpdateError {
     UnsupportedPlatform,
     IncompatibleRelease,
     StaleChannel,
+    WorkerDisconnected,
 }
 impl fmt::Display for UpdateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -82,8 +83,9 @@ impl fmt::Display for UpdateError {
                 f.write_str("В опубликованной beta нет пакета для этой ОС и архитектуры.")
             }
             Self::StaleChannel => f.write_str(
-                "Локальная версия новее опубликованной beta; понижение версии запрещено.",
+                "Официальная опубликованная beta проверена и старше локальной версии. Понижение не предлагается.",
             ),
+            Self::WorkerDisconnected => f.write_str("Проверка завершилась без ответа."),
         }
     }
 }

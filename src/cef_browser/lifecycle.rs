@@ -81,6 +81,7 @@ wrap_client! {
     pub(super) struct InspectorClient { opener: i32 }
     impl Client {
         fn life_span_handler(&self) -> Option<LifeSpanHandler> { Some(InspectorLife::new(self.opener)) }
+        fn permission_handler(&self) -> Option<PermissionHandler> { Some(crate::permissions::deny_prompts()) }
     }
 }
 wrap_life_span_handler! {

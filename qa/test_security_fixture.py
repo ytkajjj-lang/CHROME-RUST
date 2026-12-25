@@ -20,6 +20,13 @@ class SecurityFixtureTests(unittest.TestCase):
             self.assertIsNone(parse_event(urlencode(base | override)))
         self.assertIsNone(parse_event(urlencode(base)+"&kind=popup"))
 
+    def test_permission_requires_trusted_denied_or_explicit_negative_result(self):
+        base = dict(page="a"*32, kind="permission", stage="denied", trusted="1", activated="1")
+        self.assertEqual(parse_event(urlencode(base))["stage"], "denied")
+        self.assertEqual(parse_event(urlencode(base | {"stage":"not-denied"}))["stage"], "not-denied")
+        for override in ({"stage":"after"}, {"trusted":"0"}, {"activated":"0"}, {"kind":"marker"}):
+            self.assertIsNone(parse_event(urlencode(base | override)))
+
     def test_nonexistent_fixture_and_loopback(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -41,6 +48,7 @@ class SecurityFixtureTests(unittest.TestCase):
                     self.assertIn(missing.as_uri().encode(), body)
                     self.assertIn(b"event.isTrusted", body)
                     self.assertIn(b"navigator.userActivation.isActive", body)
+                    self.assertIn(b"Notification.requestPermission()", body)
                     q = urlencode(dict(page="a"*32, kind="verify", stage="after", trusted="1", activated="1"))
                     with urlopen(server.base_url + EVENT_ROUTE + "?" + q, timeout=3) as response:
                         self.assertEqual(response.status, 204)

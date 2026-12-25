@@ -3,6 +3,7 @@
 mod diagnostics;
 mod input;
 mod lifecycle;
+mod media_diagnostics;
 mod navigation;
 mod state;
 mod view;
@@ -11,6 +12,7 @@ pub use diagnostics::{
     PrivacyCompletion, clear_profile_cookies, clear_profile_http_cache, hardware_acceleration_pref,
 };
 pub(crate) use lifecycle::{begin_inspector_shutdown, inspectors_drained, pump_inspector_closes};
+pub(crate) use media_diagnostics::MediaProbe;
 pub use state::{BeforeUnloadPrompt, BrowserEvent, EventQueue};
 pub use view::{View, create_view};
 
@@ -34,6 +36,7 @@ wrap_client! {
         fn load_handler(&self) -> Option<LoadHandler> { Some(TabLoad::new(self.key)) }
         fn input_handler(&self) -> Option<InputHandler> { Some(TabInput::new(self.key)) }
         fn focus_handler(&self) -> Option<FocusHandler> { Some(TabFocus::new(self.key)) }
+        fn permission_handler(&self) -> Option<PermissionHandler> { Some(crate::permissions::deny_prompts()) }
         fn jsdialog_handler(&self) -> Option<JsdialogHandler> { Some(TabDialog::new(self.key)) }
         fn request_handler(&self) -> Option<RequestHandler> {
             Some(TabRequest::new(self.key, self.blocker.clone(), self.page.clone()))

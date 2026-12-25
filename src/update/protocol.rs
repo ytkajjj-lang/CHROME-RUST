@@ -426,8 +426,8 @@ pub(super) fn check_with(
     platform: Platform,
 ) -> Result<Option<UpdateInfo>, UpdateError> {
     if platform == Platform::LinuxX64 {
-        // Do not suggest a Windows package on Linux. No published/verified
-        // Linux bundle or supported update transport is part of this channel.
+        // Linux preview has a separate manual update route; this
+        // Windows installer channel must never suggest its packages on Linux.
         return Err(UpdateError::UnsupportedPlatform);
     }
     let current = BetaVersion::parse(current_version).ok_or(UpdateError::InvalidCurrentVersion)?;
@@ -440,9 +440,6 @@ pub(super) fn check_with(
         deadline,
     )?;
     let (version, channel) = parse_channel(&bytes)?;
-    if version < current {
-        return Err(UpdateError::StaleChannel);
-    }
     channel.platforms.for_platform(platform)?;
     // Confirm the exact published tag rather than relying on a page of recent
     // GitHub releases (a prerelease cannot be GitHub's "latest" stable release).
@@ -467,6 +464,12 @@ pub(super) fn check_with(
         match response.status {
             200 => {
                 validate_sidecar(&candidate, &response.body, |bytes| transport.sha256(bytes))?;
+                // A development version may be ahead of the published channel.
+                // Report this only after real release metadata and the sidecar
+                // have been verified; never offer an older installer.
+                if version < current {
+                    return Err(UpdateError::StaleChannel);
+                }
                 return Ok((version > current).then_some(candidate.update));
             }
             301 | 302 | 303 | 307 | 308 if redirect < MAX_REDIRECTS => {

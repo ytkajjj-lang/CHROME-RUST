@@ -38,6 +38,7 @@ $step='setup'
 $ownerA=[uint32]$Browser.Id;$rootA=[IntPtr]$Browser.MainWindowHandle
 [ChromeRustQaWin32]::ValidateRoot($rootA,$ownerA)
 $cacheOutcome='NOT_RUN';$devtoolsOutcome='NOT_RUN'
+$cacheAcrossTabs='NOT_RUN';$cacheRestartA='NOT_RUN';$cacheRestartB='NOT_RUN'
 function Record-Step([string]$Label,[string]$Result='PASS',[object]$Details=$null) {
     $steps.Add([pscustomobject]@{test=$Label;result=$Result;details=$Details})
     Write-Host "Privacy: $Result $Label"
@@ -59,8 +60,8 @@ function Wait-Until([System.Diagnostics.Process]$Process,[string]$Label,[scriptb
     throw "Timeout waiting for $Label"
 }
 function Navigate-Local([System.Diagnostics.Process]$Process,[IntPtr]$Window,[string]$Route,[string]$Ready,[int]$Status=200) {
-    if ($Route -notmatch '^/(one|history-error|privacy-(set-[ab]|read-[ab]|cache-[123]))$' -or
-        $Ready -notmatch '^/(render-ready|history-error-ready|privacy-(ready-[ab]|cache-ready-[123]))$') { throw 'Unexpected native privacy route.' }
+    if ($Route -notmatch '^/(one|history-error|privacy-(set-[ab]|read-[ab]|cache-[1-7]))$' -or
+        $Ready -notmatch '^/(render-ready|history-error-ready|privacy-(ready-[ab]|cache-ready-[1-7]))$') { throw 'Unexpected native privacy route.' }
     $procOwner=[uint32]$Process.Id
     $before=Count-Requests $Route $Status;$readyBefore=Count-Requests $Ready 204
     [ChromeRustQaWin32]::Navigate($Window,$procOwner,($base+$Route))
@@ -68,6 +69,36 @@ function Navigate-Local([System.Diagnostics.Process]$Process,[IntPtr]$Window,[st
         (Count-Requests $Route $Status) -gt $before -and (Count-Requests $Ready 204) -gt $readyBefore -and
             [ChromeRustQaWin32]::Address($Window,$procOwner) -eq ($base+$Route)
     }
+}
+function Cache-Counts {
+    return [pscustomobject]@{
+        asset=(Count-Requests '/privacy-cache-asset')
+        font=(Count-Requests '/privacy-cache-font.woff')
+        no_store=(Count-Requests '/privacy-no-store-asset')
+    }
+}
+function Navigate-Cache([System.Diagnostics.Process]$Process,[IntPtr]$Window,[int]$Index) {
+    if ($Index -notin @(1,2,3,4,5,6,7)) { throw 'Unexpected cache fixture index.' }
+    $before=Cache-Counts
+    Navigate-Local $Process $Window ('/privacy-cache-'+$Index) ('/privacy-cache-ready-'+$Index)
+    # Ready is emitted only after both exact bodies and actual FontFace load,
+    # document.fonts.ready and the original glyph's Canvas advance pass.
+    Wait-Until $Process 'completed no-store resource wire receipt' { (Count-Requests '/privacy-no-store-asset') -gt $before.no_store }
+    # Give fixture request logger time to finish writes after sending the
+    # response body; count only successful completed GET receipts.
+    Start-Sleep -Milliseconds 250
+    $after=Cache-Counts
+    $result=[pscustomobject]@{
+        index=$Index; before=$before; after=$after
+        asset_delta=($after.asset-$before.asset)
+        font_delta=($after.font-$before.font)
+        no_store_delta=($after.no_store-$before.no_store)
+        actual_font_ready=$true; exact_rendered_font_advance=$true
+    }
+    if ($result.no_store_delta -ne 1 -or $result.asset_delta -notin @(0,1) -or $result.font_delta -notin @(0,1)) {
+        throw 'Unexpected completed loopback cache/no-store wire request multiplicity.'
+    }
+    return $result
 }
 function Read-Marker([System.Diagnostics.Process]$Process,[IntPtr]$Window,[string]$Profile,[bool]$Expected) {
     if ($Profile -notin @('a','b')) { throw 'Unexpected fixture profile.' }
@@ -162,23 +193,48 @@ try {
     Read-Marker $browserB $rootB 'b' $false
     Navigate-Local $browserB $rootB '/privacy-set-b' '/privacy-ready-b'
     Read-Marker $browserB $rootB 'b' $true
+    # Prime B independently, then prove A must fetch the same exact URLs anew.
+    $primeB=Navigate-Cache $browserB $rootB 5
+    if ($primeB.asset_delta -ne 1 -or $primeB.font_delta -ne 1) { throw 'Fresh independent profile B did not fetch its own asset and font.' }
     Navigate-Local $browserB $rootB '/one' '/render-ready'
     Close-One $browserB $rootB
-    Record-Step $step 'PASS' @{marker_present=$true;fresh_independent_profile=$true}
+    Record-Step $step 'PASS' @{marker_present=$true;fresh_independent_profile=$true;cache_prime=$primeB}
 
-    $step='cache action only: require CEF completion and cookie marker still present; wire counts separately'
-    $initial=Count-Requests '/privacy-cache-asset'
-    Navigate-Local $Browser $rootA '/privacy-cache-1' '/privacy-cache-ready-1'
-    $primed=Count-Requests '/privacy-cache-asset'
-    Navigate-Local $Browser $rootA '/privacy-cache-2' '/privacy-cache-ready-2'
-    $warm=Count-Requests '/privacy-cache-asset'
+    $step='ordinary same-origin resource and font cache, independent profile A and no-store control'
+    $prime=Navigate-Cache $Browser $rootA 1
+    $warm=Navigate-Cache $Browser $rootA 2
+    if ($prime.asset_delta -ne 1 -or $prime.font_delta -ne 1 -or $warm.asset_delta -ne 0 -or $warm.font_delta -ne 0) {
+        throw 'Ordinary same-origin pre-clear cache hit/miss was not proven for asset and loaded font.'
+    }
+    Record-Step $step 'PASS' @{prime=$prime;warm=$warm;separate_profiles=$true}
+
+    $step='same-origin cache reuse in a real second native tab, then close only that tab'
+    [ChromeRustQaWin32]::ClickStatic($rootA,$ownerA,15)
+    Wait-Until $Browser 'second native tab opened' {
+        [ChromeRustQaWin32]::Address($rootA,$ownerA) -eq '' -and [ChromeRustQaWin32]::DynamicButtonCount($rootA,$ownerA) -eq 4
+    }
+    $second=Navigate-Cache $Browser $rootA 4
+    $cacheAcrossTabs=if ($second.asset_delta -eq 0 -and $second.font_delta -eq 0) {'PASS'} else {'NOT_PROVEN'}
+    Record-Step 'shared cache across separate native same-origin tabs' $cacheAcrossTabs $second
+    # Use an existing exact fixture title/owned close helper, not a guessed HWND
+    # or global input. The first tab's distinct prior address must survive.
+    Navigate-Local $Browser $rootA '/one' '/render-ready'
+    Wait-Until $Browser 'exact second tab title' { [ChromeRustQaWin32]::TitleCount($rootA,$ownerA,'Fixture One') -eq 1 }
+    [ChromeRustQaWin32]::CloseFixtureTab($rootA,$ownerA,'Fixture One')
+    Wait-Until $Browser 'original tab restored alone' {
+        [ChromeRustQaWin32]::Address($rootA,$ownerA) -eq ($base+'/privacy-cache-2') -and [ChromeRustQaWin32]::DynamicButtonCount($rootA,$ownerA) -eq 2
+    }
+    Record-Step $step 'PASS' @{first_address_preserved=$true;remaining_tabs=1}
+
+    $step='cache action only: require CEF completion, real wire misses and cookie marker still present'
     Privacy-Action $Browser $rootA 'cache' $true
-    Navigate-Local $Browser $rootA '/privacy-cache-3' '/privacy-cache-ready-3'
-    $after=Count-Requests '/privacy-cache-asset'
+    $after=Navigate-Cache $Browser $rootA 3
     Read-Marker $Browser $rootA 'a' $true
-    Record-Step $step 'PASS' @{callback=$true;cookie_marker_retained=$true}
-    $cacheOutcome=if ($primed -eq ($initial+1) -and $warm -eq $primed -and $after -eq ($warm+1)) {'PASS'} else {'NOT_PROVEN'}
-    Record-Step 'wire evidence of cached resource before clear and new request after clear' $cacheOutcome @{before=$initial;prime=$primed;warm=$warm;after=$after;note='No claim of cache eviction unless a pre-clear hit and post-clear miss are observed.'}
+    if ($after.asset_delta -ne 1 -or $after.font_delta -ne 1) {
+        throw 'Post-clear cache miss was not proven for asset and loaded font.'
+    }
+    $cacheOutcome='PASS'
+    Record-Step $step 'PASS' @{callback=$true;cookie_marker_retained=$true;prime=$prime;warm=$warm;after=$after;note='Exact wire misses/hits with fresh document and loaded font; no-store fetched every time.'}
 
     $step='decline cookie consent leaves synthetic marker present'
     Privacy-Action $Browser $rootA 'cookies' $false
@@ -207,7 +263,7 @@ try {
     Wait-Until $Browser 'exact neutral connection diagnostic' { [ChromeRustQaWin32]::DismissConnectionDiagnostic($rootA,$ownerA,($base+'/history-error'),$true) }
     Wait-Until $Browser 'neutral dialog closed' { [ChromeRustQaWin32]::PrivacyModalClosed($rootA,$ownerA) }
     Close-Privacy $Browser $rootA
-    Record-Step $step 'PASS' @{plaintext_http=$true;failed_load_neutral=$true;trusted_https='NOT_RUN';pending_blob_security_diagnostic='NOT_RUN'}
+    Record-Step $step 'PASS' @{plaintext_http=$true;verified_http_status=200;bounded_observed_load_interval=$true;failed_load_neutral=$true;trusted_https='NOT_RUN';pending_blob_security_diagnostic='NOT_RUN'}
 
     $step='ordinary local DevTools CEF association and shutdown while inspector remains open'
     Navigate-Local $Browser $rootA '/one' '/render-ready'
@@ -235,6 +291,9 @@ try {
     $step='real A restart does not recover marker; bookmark/session and download marker stay intact'
     $restartA=Start-One $profileA $downloadsA $false;$newRootA=[IntPtr]$restartA.MainWindowHandle
     Read-Marker $restartA $newRootA 'a' $false
+    $cacheA=Navigate-Cache $restartA $newRootA 6
+    $cacheRestartA=if ($cacheA.asset_delta -eq 0 -and $cacheA.font_delta -eq 0) {'PASS'} else {'NOT_PROVEN'}
+    Record-Step 'cache reuse after normal profile A restart' $cacheRestartA $cacheA
     Navigate-Local $restartA $newRootA '/one' '/render-ready'
     Close-One $restartA $newRootA
     Read-SessionA
@@ -243,13 +302,16 @@ try {
     $step='real B restart still sends its own marker; A operation did not clear B'
     $restartB=Start-One $profileB $downloadsB $false;$newRootB=[IntPtr]$restartB.MainWindowHandle
     Read-Marker $restartB $newRootB 'b' $true
+    $cacheB=Navigate-Cache $restartB $newRootB 7
+    $cacheRestartB=if ($cacheB.asset_delta -eq 0 -and $cacheB.font_delta -eq 0) {'PASS'} else {'NOT_PROVEN'}
+    Record-Step 'profile B cache after profile A clear and normal B restart' $cacheRestartB $cacheB
     Navigate-Local $restartB $newRootB '/one' '/render-ready'
     Close-One $restartB $newRootB
     Record-Step $step 'PASS' @{marker_present=$true;profile_isolation=$true}
-    [pscustomobject]@{status='PASS';required='cookie deletion/flush, restart isolation, separate cache callback, HTTP/neutral diagnostics, CEF DevTools association and normal owner shutdown';optional_cache_wire=$cacheOutcome;optional_devtools_association=$devtoolsOutcome;steps=$steps.ToArray();note='Only local synthetic marker presence is recorded. NOT_PROVEN means no claim of native effect/window association. No user profile, external URL, remote debugger or cookie values.'}|ConvertTo-Json -Depth 6|Set-Content -LiteralPath $evidence -Encoding utf8
+    [pscustomobject]@{status='PASS';required='cookie deletion/flush, restart isolation, distinct profile cache prime, loaded font/asset same-origin hit then post-clear miss, no-store each fresh document, separate cache callback, HTTP/neutral diagnostics, CEF DevTools association and normal owner shutdown';cache_wire=$cacheOutcome;optional_cache_wire=$cacheOutcome;cache_across_tabs=$cacheAcrossTabs;cache_restart_a=$cacheRestartA;cache_restart_b=$cacheRestartB;optional_devtools_association=$devtoolsOutcome;steps=$steps.ToArray();note='Only local synthetic marker presence is recorded. NOT_PROVEN means no claim of cross-tab/restart cache reuse or native inspector window association. No user profile, external URL, remote debugger or cookie values.'}|ConvertTo-Json -Depth 6|Set-Content -LiteralPath $evidence -Encoding utf8
 } catch {
     $steps.Add([pscustomobject]@{test=$step;result='FAIL';error=$_.Exception.Message})
-    [pscustomobject]@{status='FAIL';optional_cache_wire=$cacheOutcome;optional_devtools_association=$devtoolsOutcome;steps=$steps.ToArray()}|ConvertTo-Json -Depth 6|Set-Content -LiteralPath $evidence -Encoding utf8
+    [pscustomobject]@{status='FAIL';cache_wire=$cacheOutcome;optional_cache_wire=$cacheOutcome;cache_across_tabs=$cacheAcrossTabs;cache_restart_a=$cacheRestartA;cache_restart_b=$cacheRestartB;optional_devtools_association=$devtoolsOutcome;steps=$steps.ToArray()}|ConvertTo-Json -Depth 6|Set-Content -LiteralPath $evidence -Encoding utf8
     throw
 } finally {
     foreach ($proc in $runs) {

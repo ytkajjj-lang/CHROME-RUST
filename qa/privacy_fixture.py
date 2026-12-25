@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Loopback-only privacy fixture. One synthetic cookie, never log header/value."""
 import argparse
+import base64
 import json
 import re
 from pathlib import Path
@@ -12,10 +13,35 @@ COOKIE = 'qa_privacy_marker=fixture-only'
 COOKIE_ROUTES = {f'/privacy-{action}-{profile}' for profile in ('a', 'b')
                  for action in ('set', 'read')}
 READY = {'/privacy-ready-a', '/privacy-ready-b'}
-CACHE_PAGES = {f'/privacy-cache-{i}' for i in (1, 2, 3)}
-CACHE_READY = {f'/privacy-cache-ready-{i}' for i in (1, 2, 3)}
+CACHE_PAGES = {f'/privacy-cache-{i}' for i in range(1, 8)}
+CACHE_READY = {f'/privacy-cache-ready-{i}' for i in range(1, 8)}
 CACHE_ASSET = '/privacy-cache-asset'
-ROUTES = COOKIE_ROUTES | READY | CACHE_PAGES | CACHE_READY | {CACHE_ASSET}
+CACHE_FONT = '/privacy-cache-font.woff'
+NO_STORE_ASSET = '/privacy-no-store-asset'
+# Original synthetic 3-glyph WOFF1 (not extracted from any font): .notdef
+# rectangle, space, and one asymmetric polygon A. Generated with fontTools
+# FontBuilder(1000, isTTF=True) + TTGlyphPen; A coordinates
+# (50,0),(300,810),(650,0),(500,0),(400,250),(210,250),(130,0),
+# advance 713; .notdef (50,0),(400,0),(400,600),(50,600), advance 500;
+# space advance 300. Fixed head timestamp 3850000000. WOFF1 uses zlib.
+# Runtime fixture remains stdlib-only; 780 original bytes, SHA-256
+# 795931fa1226836262481a9f33031629cfd9b76e521813e2e27a602cacacf2d6.
+FONT_WOFF = base64.b64decode(
+    'd09GRgABAAAAAAMMAAoAAAAABAQAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAABPUy8yAAABZAAAAC4AAABgRQBEnWNtYXAAAAGgAAAAMQAA'
+    'ADwAdABcZ2x5ZgAAAdwAAAA+AAAAPqstmfxoZWFkAAAA9AAAADYAAAA2LMbxCmhoZWEAAAEsAAAAIAAAACQGQgKoaG10eAAAAZQAAAAM'
+    'AAAADAXpAGRsb2NhAAAB1AAAAAgAAAAIAA0ALG1heHAAAAFMAAAAGAAAACAABQAJbmFtZQAAAhwAAADdAAABwiLAflVwb3N0AAAC/AAA'
+    'ABAAAAAoAAgAJAABAAAAAQAADLv1718PPPUAAwPoAAAAAOV6VoAAAAAA5XpWgAAyAAACigMqAAAAAwACAAAAAAAAeJxjYGRgYG75P4eB'
+    'gekkgxGDPVMXA1AEBTADAGgpA/B4nGNgZGBgYGZgZwDRDAxMDGgAAAF4AA94nGNgZvzBOIGBlYGFgTBgRObYAwGQUmBwZG75P4eBgb'
+    'mFIQVNvQIDAwAMSQYiAAAB9AAyASwAAALJADJ4nGNgYGBiYGBgBmIRIMkIplkYNIA0G5BmBMoqMDj+/w/kg+n/D/8fBKsCAgCMDQjK'
+    'AAAAAAAADQANAB8AAQAyAAABkAJYAAMAADMhESEyAV7+ogJYAAABADIAAAKKAyoABgAAMxMBIycjBzL6AV6WZL5QAyr81vr6AAAAeJy'
+    'FkMFqwkAURU9MVKSly3Qj7fyAorvSRSG4cJ0shC4DHaKgBibJwt/ooms/y8/xTfIEa6G+xePcd+9lYIBHfgjwE/Dcbj89hqI6Dhnzo'
+    'hzxyrtynwc+lQdtJiSIRnKZ8qXc44lv5ZA3jsoRH5yU+8RBrDzwmcXalTtrsqaqTZqYpRVVu0Nmi2abu871ZppcrMkv70/TqL2yrtq'
+    'UezOfzliwxlGyw2LIaKiohVIS2Uu5dl4tqYP4lkIyW3LR191L0/duW5N/evffNDftlSgnjY2k9uLO5Z9nZyL0UHAAAAB4nGNgYsAP'
+    'mMFYBQAAuAAt'
+)
+CACHE_BODY = b'fixture cache marker bytes'
+NO_STORE_BODY = b'fixture no-store marker bytes'
+ROUTES = COOKIE_ROUTES | READY | CACHE_PAGES | CACHE_READY | {CACHE_ASSET, CACHE_FONT, NO_STORE_ASSET}
 
 
 class PrivacyFixtureServer(FixtureServer):
@@ -54,18 +80,38 @@ class PrivacyHandler(Handler):
                 status = 200
             elif route in READY or route in CACHE_READY:
                 status = 204
-            elif route == CACHE_ASSET:
-                headers.update({'Cache-Control': 'public, max-age=3600, immutable',
-                                'Content-Type': 'application/octet-stream'})
-                body, status = b'fixture cache marker bytes', 200
+            elif route in {CACHE_ASSET, CACHE_FONT, NO_STORE_ASSET}:
+                if route in {CACHE_ASSET, CACHE_FONT}:
+                    headers['Cache-Control'] = 'public, max-age=3600, immutable'
+                headers['Content-Type'] = 'font/woff' if route == CACHE_FONT else 'application/octet-stream'
+                body = {CACHE_ASSET: CACHE_BODY, CACHE_FONT: FONT_WOFF, NO_STORE_ASSET: NO_STORE_BODY}[route]
+                status = 200
             elif route in CACHE_PAGES:
-                # Each no-store document is a fresh ordinary navigation; same
-                # cacheable resource URL. Ready means the fetch/body completed.
+                # Fresh no-store documents request the exact same font and
+                # resource URLs via normal cache policy, plus a no-store response.
+                # Only a successfully loaded font with its own advance metric
+                # and both exact resource bodies can emit the ready signal.
                 idx = route[-1]
                 headers['Content-Type'] = 'text/html; charset=utf-8'
-                body = page('Fixture HTTP Cache', f'''<p>Local cache fixture {idx}.</p>
-<script>fetch('{CACHE_ASSET}').then(r=>{{if(!r.ok)throw Error();return r.arrayBuffer()}})
-.then(b=>{{if(b.byteLength!=={len(b'fixture cache marker bytes')})throw Error();return fetch('/privacy-cache-ready-{idx}',{{cache:'no-store'}})}}).catch(()=>{{}});</script>''')
+                body = page('Fixture HTTP Cache', f'''<style>.cache-font {{font:25px CRQAFont}}</style>
+<p>Local cache fixture {idx}. <span class="cache-font">AAAA</span></p>
+<script>(async()=>{{
+const [a,n,fontBytes]=await Promise.all([
+  fetch('{CACHE_ASSET}').then(r=>{{if(!r.ok)throw Error();return r.text()}}),
+  fetch('{NO_STORE_ASSET}').then(r=>{{if(!r.ok)throw Error();return r.text()}}),
+  fetch('{CACHE_FONT}').then(r=>{{if(!r.ok)throw Error();return r.arrayBuffer()}})
+]);
+if(a!=={CACHE_BODY.decode()!r}||n!=={NO_STORE_BODY.decode()!r}||fontBytes.byteLength!=={len(FONT_WOFF)})throw Error('resource body');
+// Font bytes use ordinary HTTP fetch policy rather than retaining a CSS font
+// from a previous renderer document. ClearHttpCache is not a promise to purge
+// every renderer's separate in-memory resource/FontFace state.
+const face=await new FontFace('CRQAFont',fontBytes).load(); document.fonts.add(face);
+const faces=await document.fonts.load('25px CRQAFont','AAAA'); await document.fonts.ready;
+if(faces.length!==1||faces[0].status!=='loaded'||!document.fonts.check('25px CRQAFont','AAAA'))throw Error('font load');
+const ctx=document.createElement('canvas').getContext('2d');ctx.font='25px CRQAFont';
+if(Math.abs(ctx.measureText('AAAA').width-71.3)>0.25)throw Error('font metric');
+await fetch('/privacy-cache-ready-{idx}',{{cache:'no-store'}});
+}})().catch(()=>{{}});</script>''')
                 status = 200
         sent = 0
         completed = False

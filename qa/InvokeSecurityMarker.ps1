@@ -1,14 +1,14 @@
 param(
     [Parameter(Mandatory=$true)][long]$RootHandle,
     [Parameter(Mandatory=$true)][uint32]$OwnerPid,
-    [ValidateSet('marker','file','popup','verify','blob')][string]$Action,
+    [ValidateSet('marker','file','popup','verify','blob','permission')][string]$Action,
     [int]$TimeoutSeconds = 12
 )
 # Windows PowerShell STA / UIAutomationClient: invoke exactly one inert accessible
 # fixture button owned by the known browser host, no global input or DOM script.
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT' -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Hosted Windows security fixture UIA only.' }
-$name = switch ($Action) { 'marker' {'Test inert marker'} 'file' {'Test nonexistent file'} 'popup' {'Test inert popup'} 'verify' {'Verify fixture still open'} 'blob' {'Open neutral opaque document'} }
+$name = switch ($Action) { 'marker' {'Test inert marker'} 'file' {'Test nonexistent file'} 'popup' {'Test inert popup'} 'verify' {'Verify fixture still open'} 'blob' {'Open neutral opaque document'} 'permission' {'Test local permission denial'} }
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$RootHandle)

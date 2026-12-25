@@ -17,16 +17,26 @@ pub struct TabView {
     pub title: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DownloadView {
     pub id: u64,
-    pub label: String,
-    pub detail: String,
-    pub path: String,
+    pub caption: String,
+    // Merely a UI affordance, not permission to open a path. Explicit folder
+    // clicks still run the native owned-download boundary validation.
+    pub folder_available: bool,
     pub active: bool,
     pub can_pause: bool,
     pub can_resume: bool,
     pub can_cancel: bool,
+}
+impl DownloadView {
+    pub fn control_key(&self) -> (u64, u8) {
+        let mask = u8::from(self.can_pause)
+            | u8::from(self.can_resume) << 1
+            | u8::from(self.can_cancel) << 2
+            | u8::from(!self.active && self.folder_available) << 3;
+        (self.id, mask)
+    }
 }
 
 #[derive(Clone, Debug)]

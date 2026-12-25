@@ -35,7 +35,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         with received: requests[path]+=1
         if path=="/redirect":
             self.send_response(302);self.send_header("Location","/one");self.end_headers();return
-        if path in ("/one","/two","/guard","/invalid","/opaque"):
+        if path in ("/one","/two","/guard","/invalid","/opaque","/churn"):
             label=path[1:]
             body=(f"<!doctype html><title>Fixture {label}</title><main id='page' style='font: bold 28px sans-serif; margin:48px; width:240px; padding:12px; background:#1A4779; color:#fff'>{label}</main>"
                   f"<script>if(document.getElementById('page').textContent==='{label}')fetch('/rendered/{label}/{token}')</script>").encode()
@@ -46,6 +46,12 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                        "document.addEventListener('keydown',e=>{if(!e.isTrusted)return;"
                        "if(e.code==='F9')fetch('/rendered/key-probe/"+token+"');"
                        "if(e.ctrlKey&&e.code==='KeyL')fetch('/rendered/shortcut-leaked/"+token+"')});</script>").encode()
+            if label=="churn":
+                # Ordinary renderer title callbacks on the same live tab,
+                # including duplicates. The native tab controls must survive.
+                body+=("<script>setTimeout(()=>{let n=0;const t=setInterval(()=>{"
+                       "document.title='Fixture churn '+Math.floor(n/2);"
+                       "if(++n===32){clearInterval(t);fetch('/rendered/churn-done/"+token+"');}},80);},500)</script>").encode()
             if label=="guard":
                 body+=("<script>document.addEventListener('click',()=>{window.onbeforeunload=e=>{e.preventDefault();e.returnValue='';};fetch('/rendered/gesture/"+token+"');},{once:true})</script>").encode()
             if label=="opaque":
@@ -263,16 +269,47 @@ with tempfile.TemporaryDirectory(prefix="chrome-rust-native-") as tmp:
     def click_button(command):
         rect=wait(lambda:controls().get((command,0)),f"missing laid-out native button {command}",8)
         click_local(rect)
+    def side_controls():
+        bounds={}
+        for line in current_log().splitlines():
+            if line in ("preview-event sidebar-reset","preview-event sidebar-closed"):
+                bounds.clear()
+            m=re.fullmatch(r"preview-sidebar-bounds (\d+) (\d+) (-?\d+) (-?\d+) (\d+) (\d+)",line)
+            if m:
+                cmd,arg,x,y,w,h=map(int,m.groups())
+                bounds[(cmd,arg)]=(x,y,w,h)
+        return bounds
+    def click_side(command,arg=0):
+        def rect():
+            r=side_controls().get((command,arg))
+            return r if r and rect_inside(r,client_rect()) else None
+        x,y,w,h=wait(rect,f"missing or clipped native sidebar control {command}/{arg}",8)
+        real_click(x+w//2,y+h//2)
+    def open_side_fallback(command,control=None):
+        expected=control or {14:18,15:32,16:26}[command]
+        if not side_controls():
+            click_button(13)
+            wait(lambda:side_controls(),"native Menu did not open")
+        if (expected,0) not in side_controls():
+            click_side(command)
+    def open_side(command,combo,control):
+        before=trace_count("sidebar-rendered")
+        drive(combo,lambda:trace_count("sidebar-rendered")>before and (control,0) in side_controls(),
+              lambda:open_side_fallback(command,control),"native sidebar section")
+    def close_side():
+        before=trace_count("sidebar-closed")
+        click_side(17)
+        wait(lambda:trace_count("sidebar-closed")>before,"native sidebar did not close")
     def click_tab(index):
         def rect():
             tabs=sorted((r for (cmd,tab),r in controls().items() if cmd==0 and tab),key=lambda r:r[0])
             return tabs[index-1] if len(tabs)>=index else None
         click_local(wait(rect,f"missing laid-out native tab {index}",8))
+    def page_rect():
+        rows=re.findall(r"^preview-page-bounds (\d+) (-?\d+) (-?\d+) (\d+) (\d+) drawn=1 focusable=\d+ focus=\d+$",current_log(),re.M)
+        return tuple(map(int,rows[-1][1:])) if rows else None
     def click_page(evidence=None):
-        def rect():
-            rows=re.findall(r"^preview-page-bounds (\d+) (-?\d+) (-?\d+) (\d+) (\d+) drawn=1 focusable=\d+ focus=\d+$",current_log(),re.M)
-            return tuple(map(int,rows[-1][1:])) if rows else None
-        area=wait(rect,"BrowserView has no positively sized drawn native area",8)
+        area=wait(page_rect,"BrowserView has no positively sized drawn native area",8)
         x,y,w,h=area
         ox,oy,ow,oh=client_rect()
         assert rect_inside((ox+x,oy+y,w,h),(ox,oy,ow,oh)),"BrowserView outside actual X11 client"
@@ -291,6 +328,19 @@ with tempfile.TemporaryDirectory(prefix="chrome-rust-native-") as tmp:
         wait(painted,"fixture JavaScript completed but its own visible XWD color marker was not painted",12)
         result["painted_fixture_clicks"]=result.get("painted_fixture_clicks",0)+1
         click_local(area)
+    def home_color(expected,evidence=None):
+        # Check the real generated local home background near the viewport
+        # edge, away from text. No external search request or DOM test bridge.
+        area=wait(page_rect,"home has no drawn native area",8)
+        x,y,w,h=area
+        ox,oy,ow,oh=client_rect()
+        assert rect_inside((ox+x,oy+y,w,h),(ox,oy,ow,oh))
+        def actual():
+            shot=subprocess.run(["xwd","-id",wid,"-screen","-silent"],capture_output=True,check=True,timeout=8).stdout
+            if xwd_rgb(shot,x+12,y+12)!=expected:return False
+            if evidence:(a.evidence/evidence).write_bytes(shot)
+            return True
+        wait(actual,"new opaque palette did not paint the local home",12)
     def close_window():
         # EWMH/WM_DELETE_WINDOW on only the owned window, never windowkill.
         capture("xdotool","windowclose",wid)
@@ -508,6 +558,140 @@ with tempfile.TemporaryDirectory(prefix="chrome-rust-native-") as tmp:
         assert "OPAQUE_"+token not in session
         assert json.loads(session)["tabs"][-1]["url"]=="about:blank"
         result["passed"].append("temporary blob document title not disclosed or saved")
+
+        # Beta.6 parity: use the same installed native binary, still with
+        # isolated XDG profile and only loopback pages. No provider is queried.
+        history_file=root/"data/chrome-rust-preview/history.json"
+        def saved():
+            try:return json.loads(session_file.read_text())
+            except (OSError,ValueError):return {}
+        def prefs():return saved().get("prefs",{})
+        def history():
+            try:return json.loads(history_file.read_text())
+            except (OSError,ValueError):return {}
+        def history_urls():return [row["url"] for row in history().get("entries",[])]
+        def bookmarks():return [row["url"] for row in saved().get("bookmarks",[])]
+        def acked(event,before):
+            wait(lambda:trace_count(event)>before,"native action missing: "+event)
+        assert not history_file.exists() and not prefs()["history_enabled"]
+        result["passed"].append("Linux history default-off creates no history file")
+        start();wait(lambda:title("2/2"),"preview session missing before beta6 checks")
+        # The prior opaque tab restored only as safe offline home.
+        open_side(16,"ctrl+comma",26)
+        home_color((23,26,30))
+        before=trace_count("profile-save-ack")
+        click_side(28);acked("profile-save-ack",before)
+        wait(lambda:prefs().get("search_provider")=="duck_duck_go","selected provider not durable")
+        # Native template field: invalid scheme is rejected without changing
+        # stored provider. Valid custom HTTPS template is saved, never queried.
+        click_side(37);key("ctrl+a")
+        capture("xdotool","type","--clearmodifiers","--delay","8","file:///private?q={query}")
+        before=trace_count("search-template-rejected");key("Return");acked("search-template-rejected",before)
+        assert prefs()["search_provider"]=="duck_duck_go"
+        click_side(37);key("ctrl+a")
+        custom="https://search.example.org/find?q={query}&lang=ru"
+        capture("xdotool","type","--clearmodifiers","--delay","8",custom)
+        before=trace_count("profile-save-ack");click_side(29);acked("profile-save-ack",before)
+        wait(lambda:prefs().get("search_provider")=={"custom":custom},"custom search not persisted")
+        result["passed"].append("native search preset/custom validation and durable selection, no search sent")
+        click_side(25);wait(lambda:(31,0) in side_controls(),"theme section missing")
+        before=trace_count("profile-save-ack");click_side(31);acked("profile-save-ack",before)
+        wait(lambda:prefs().get("theme",{}).get("colors",{}).get("background")=="#F5F7FA","opaque light palette not durable")
+        home_color((245,247,250),"beta6-light-home-settings.xwd")
+        result["passed"].append("actual opaque shared light palette rendered on offline home")
+        close_side()
+
+        # Bookmark current page with credential-named query: shared
+        # canonicalization removes the fixture token, keeps ordinary data.
+        navigate(base+"/one?keep=1&access_token=LOCAL_FIXTURE_ONLY")
+        wait(lambda:title("Fixture one"),"bookmark fixture one not loaded")
+        before=trace_count("bookmark-added")
+        def add_bookmark_fallback():
+            open_side_fallback(14)
+            click_side(18)
+        drive("ctrl+d",lambda:trace_count("bookmark-added")>before,add_bookmark_fallback,"bookmark toggle")
+        wait(lambda:bookmarks()==[base+"/one?keep=1"],"sanitized bookmark not persisted")
+        old=seen("two");sidebar_before=trace_count("sidebar-rendered")
+        navigate(base+"/two?keep=2");wait(lambda:seen("two")>old and title("Fixture two"),"second bookmark page missing")
+        wait(lambda:trace_count("sidebar-rendered")>sidebar_before,"bookmarks panel not refreshed on committed address")
+        click_side(18)
+        wait(lambda:bookmarks()==[base+"/one?keep=1",base+"/two?keep=2"],"second native bookmark not persisted")
+        old=seen("one")
+        click_side(19,1);wait(lambda:seen("one")>old and title("Fixture one"),"actual first bookmarked URL did not load")
+        click_side(20,1);wait(lambda:bookmarks()==[base+"/two?keep=2"],"exact bookmark deletion affected another row")
+        result["passed"].append("native bookmark add/open/remove exact sanitized stored URL")
+        close_side()
+
+        # Background title churn should not recreate the native tab strip.
+        drive("ctrl+t",lambda:title("3/3"),lambda:click_button(4),"title churn tab missing")
+        old_churn=seen("churn");old_done=seen("churn-done")
+        navigate(base+"/churn");wait(lambda:seen("churn")>old_churn,"churn fixture missing")
+        drive("ctrl+shift+Tab",lambda:title("2/3"),lambda:click_tab(2),"background tab selection")
+        edit_address(base+"/two?churn_focus=1")
+        strip_before=trace_count("tabs-reset");title_before=trace_count("title-changed")
+        wait(lambda:seen("churn-done")>old_done,"background title fixture did not finish")
+        assert trace_count("title-changed")>title_before and trace_count("tabs-reset")==strip_before
+        assert address_focused(),"background title churn stole focus from native address draft"
+        old_two=seen("two");before=trace_count("address-submit");key("Return")
+        wait(lambda:trace_count("address-submit")>before and seen("two")>old_two,"background title churn lost typed address draft")
+        drive("ctrl+Tab",lambda:title("3/3") and title("Fixture churn"),lambda:click_tab(3),"churn view lost")
+        result["passed"].append("background title churn preserves native tab buttons and focused address draft")
+        drive("ctrl+w",lambda:title("2/2"),lambda:click_button(9),"close churn tab")
+        old_churn=seen("churn")
+        key("ctrl+shift+t")
+        wait(lambda:title("3/3") and seen("churn")>old_churn,"reopen closed tab shortcut failed")
+        record_shortcut_pass("ctrl+shift+t")
+        old_churn=seen("churn");key("F5")
+        wait(lambda:seen("churn")>old_churn,"F5 reload did not reload fixture")
+        record_shortcut_pass("F5")
+        before=trace_count("address-ready");key("F6")
+        acked("address-ready",before)
+        before=trace_count("page-view-focus");key("F6")
+        acked("page-view-focus",before)
+        record_shortcut_pass("F6")
+        drive("ctrl+w",lambda:title("2/2"),lambda:click_button(9),"close reopened fixture")
+        result["passed"].append("closed-tab reopen, F5 reload and F6 native focus traversal")
+
+        # No history from any prior fixtures before explicit UI opt-in.
+        assert not history_file.exists() and not prefs()["history_enabled"]
+        open_side(15,"ctrl+h",32)
+        before=trace_count("history-enable-ack");click_side(32);acked("history-enable-ack",before)
+        wait(lambda:prefs().get("history_enabled") and history().get("enabled") and history_urls()==[],
+             "history opt-in should begin empty and be durably acknowledged")
+        navigate(base+"/one?query=HISTORY_FIXTURE_PRIVATE");wait(lambda:history_urls()==[base+"/one"],
+             "successful main frame not recorded or query retained")
+        navigate(base+"/two#PRIVATE_FRAGMENT");wait(lambda:history_urls()==[base+"/two",base+"/one"],
+             "history successful second main frame not recorded or fragment retained")
+        old=requests["/missing"]
+        navigate(base+"/missing");wait(lambda:requests["/missing"]>old,"404 fixture not requested")
+        # Wait until CEF displays its actual server error page before asserting
+        # that error/title/queries have not been retained in local history.
+        wait(lambda:title("Error response"),"ordinary 404 error title did not commit")
+        assert history_urls()==[base+"/two",base+"/one"]
+        assert "HISTORY_FIXTURE_PRIVATE" not in history_file.read_text() and "PRIVATE_FRAGMENT" not in history_file.read_text()
+        old=seen("two");click_side(21,1)
+        wait(lambda:seen("two")>old and title("Fixture two"),"actual local history URL not loaded")
+        result["passed"].append("opt-in local history records only successful main pages, strips query/fragment, opens owned URL")
+        before=trace_count("history-clear-ack");click_side(33);acked("history-clear-ack",before)
+        assert history().get("enabled") is True and history_urls()==[] and prefs().get("history_enabled") is True
+        navigate(base+"/one");wait(lambda:history_urls()==[base+"/one"],"history did not remain enabled after clear")
+        before=trace_count("history-disable-ack");click_side(32);acked("history-disable-ack",before)
+        assert history().get("enabled") is False and history_urls()==[] and prefs().get("history_enabled") is False
+        navigate(base+"/two");wait(lambda:title("Fixture two"),"disabled history fixture missing")
+        assert history_urls()==[]
+        quit()
+        assert bookmarks()==[base+"/two?keep=2"] and prefs()["search_provider"]=={"custom":custom}
+        assert prefs()["theme"]["colors"]["background"]=="#F5F7FA" and not prefs()["history_enabled"]
+        start();wait(lambda:title("2/2") and title("Fixture two"),"beta6 settings session missing after restart")
+        open_side(14,"ctrl+b",18)
+        old=seen("two");click_side(19,1)
+        wait(lambda:seen("two")>old and title("Fixture two"),"durable bookmark failed after restart")
+        assert history().get("enabled") is False and history_urls()==[]
+        result["passed"] += ["history clear preserves opt-in; disable durably clears and cannot revive after restart",
+                             "bookmarks/search/theme persist across native restart"]
+        # Take an own ordinary rendered fixture picture only after real URL and UI.
+        click_page("beta6-bookmarks.xwd")
+        quit()
         # A failed keyboard or sandbox probe is never silently downgraded by
         # the successful mouse route or by subsequent core checks.
         if result["shortcut_failures"] or result["required_gate_failures"]:

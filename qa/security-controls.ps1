@@ -85,7 +85,7 @@ function Event-Count([string]$Kind,[string]$Stage) {
     if (@($selected|Where-Object {!$_.trusted -or !$_.activated}).Count -gt 0) { throw 'Inert test action lacked native trusted activation.' }
     return $selected.Count
 }
-function Invoke-OwnedFixture([ValidateSet('marker','file','popup','verify','blob')][string]$Kind) {
+function Invoke-OwnedFixture([ValidateSet('marker','file','popup','verify','blob','permission')][string]$Kind) {
     $winPS=Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
     $helper=Join-Path $PSScriptRoot 'InvokeSecurityMarker.ps1'
     # $qa is the already validated, fresh non-reparse local QA root. Verify may
@@ -158,6 +158,18 @@ try {
         Pass-Step $step @{original_renderer_receipt=$true;committed_http_unchanged=$true;owned_window_and_tab_counts_unchanged=$true}
     }
 
+    $step='trusted local Notification permission is explicitly denied without notification or new native window'
+    $beforeAttempt=Event-Count 'permission' 'attempt'
+    $beforeDenied=Event-Count 'permission' 'denied'
+    $beforeOther=Event-Count 'permission' 'not-denied'
+    Invoke-OwnedFixture 'permission'
+    Wait-Until $step {
+        if ((Event-Count 'permission' 'not-denied') -gt $beforeOther) { throw 'Local permission request was not explicitly denied.' }
+        (Event-Count 'permission' 'attempt') -eq $beforeAttempt+1 -and (Event-Count 'permission' 'denied') -eq $beforeDenied+1
+    }
+    Assert-LocalState
+    Pass-Step $step @{browser_permission='denied';original_renderer_receipt=$true;owned_window_and_tab_counts_unchanged=$true;no_notification_or_device_requested=$true}
+
     foreach ($kind in @('marker','file')) {
         $step="native address $kind rejected with explicit policy status"
         $expected=if ($kind -eq 'marker') {
@@ -201,7 +213,7 @@ try {
     }
     if ((Test-Path -LiteralPath $missing) -or @(Get-ChildItem -LiteralPath $downloadRoot -Force).Count -ne 0) { throw 'Unexpected fixture data creation.' }
     Pass-Step $step
-    [pscustomobject]@{status='PASS';steps=$steps.ToArray();limitation='Only an unregistered inert marker and a nonexistent owned local file. No OS handlers, real programs, shell invocation or remote file path. Original renderer and committed page and owned tab/window state were verified, not a universal malware/exploit guarantee.'}|ConvertTo-Json -Depth 6|Set-Content -LiteralPath $evidence -Encoding utf8
+    [pscustomobject]@{status='PASS';steps=$steps.ToArray();limitation='Only an unregistered inert marker, nonexistent owned local file and ordinary local Notification permission request (no notification, location or device access). No OS handlers, real programs, shell invocation or remote file path. Original renderer and committed page and owned tab/window state were verified, not a universal malware/exploit guarantee.'}|ConvertTo-Json -Depth 6|Set-Content -LiteralPath $evidence -Encoding utf8
 } catch {
     $steps.Add([pscustomobject]@{test=$step;result='FAIL';error=$_.Exception.Message})
     [pscustomobject]@{status='FAIL';steps=$steps.ToArray()}|ConvertTo-Json -Depth 6|Set-Content -LiteralPath $evidence -Encoding utf8

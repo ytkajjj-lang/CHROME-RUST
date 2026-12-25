@@ -279,11 +279,11 @@ public static class ChromeRustQaWin32
     // dialog text, and GetDlgItem(IDOK) is not sufficient on every host.
     // Resolve only the unique, exact OK pushbutton on this verified owned dialog;
     // never fall back to a general keyboard event or arbitrary dialog command.
-    static bool PressVerifiedInformationalOk(IntPtr root,uint owner,IntPtr dialog,string[] exactTexts) {
+    static bool PressVerifiedInformationalOk(IntPtr root,uint owner,IntPtr dialog,string[] exactTexts,string dialogCaption="Chrome-Rust — сведения о соединении") {
         const int IDOK=1;
         const uint DM_GETDEFID=0x0400, DC_HASDEFID=0x534b;
         if(!Owned(dialog,owner)||GetWindow(dialog,GwOwner)!=root||ClassName(dialog)!="#32770"||
-           !IsWindowVisible(dialog)||ReadText(dialog)!="Chrome-Rust — сведения о соединении"||
+           !IsWindowVisible(dialog)||ReadText(dialog)!=dialogCaption||
            !PrivacyDialogText(dialog,owner,exactTexts))
             throw new InvalidOperationException("Informational privacy dialog identity changed");
         var buttons=new List<IntPtr>();
@@ -326,7 +326,7 @@ public static class ChromeRustQaWin32
             throw new InvalidOperationException("Verified informational OK button changed before click");
         // This is the only clicked HWND. Log only synthetic, fixture-native
         // identity details for diagnosing the prior failed lookup.
-        Console.WriteLine("Privacy MB_OK verified: child_id="+actualId+" default_id="+defaultId+" owned_buttons="+buttons.Count+" idok_lookup_matched="+(idOk==button));
+        Console.WriteLine("Informational MB_OK verified: child_id="+actualId+" default_id="+defaultId+" owned_buttons="+buttons.Count+" idok_lookup_matched="+(idOk==button));
         if(!PostMessage(button,BmClick,UIntPtr.Zero,IntPtr.Zero)) throw new InvalidOperationException("Posting verified MB_OK click failed");
         return true;
     }
@@ -338,10 +338,32 @@ public static class ChromeRustQaWin32
             throw new InvalidOperationException("Unexpected connection fixture identity");
         IntPtr dialog=PrivacyDialog(root,owner,"Chrome-Rust — сведения о соединении");
         if(dialog==IntPtr.Zero) return false;
-        const string suffix="\nHTTP: соединение не зашифровано TLS.\nЭто снимок состояния соединения, а не проверка безопасности сайта, файлов или репутации.";
-        string origin=uri.GetLeftPart(UriPartial.Authority);
-        string[] exact=neutral?new[]{"Соединение текущего документа ещё не подтверждено CEF. Это не проверка репутации сайта."}:
-            new[]{"Сайт: "+origin+suffix,"Сайт: "+uri.Authority+suffix,"Сайт: "+origin+"/"+suffix};
+        string[] exact;
+        if(neutral) {
+            exact=new[]{"Соединение текущего документа ещё не подтверждено CEF. Это не проверка репутации сайта."};
+        } else {
+            // Exactly the committed local /one main response; only the
+            // measured duration is variable. Reject missing, arbitrary or
+            // implausible values, and never accept extra text or other URLs.
+            const string middle="\nHTTP: соединение не зашифровано TLS.\nHTTP-статус основного документа: 200.\nНаблюдаемая длительность загрузки: ";
+            const string suffix=" мс (от последнего допуска основного перехода до завершения загрузки).\nЭто не DNS, RTT или скорость сети.\nЭто снимок состояния соединения, а не проверка безопасности сайта, файлов или репутации.";
+            string origin=uri.GetLeftPart(UriPartial.Authority);
+            string[] prefixes={"Сайт: "+origin+middle,"Сайт: "+uri.Authority+middle,"Сайт: "+origin+"/"+middle};
+            var matches=new List<string>();var seen=new HashSet<IntPtr>();long observed=-1;
+            for(IntPtr h=GetWindow(dialog,GwChild);h!=IntPtr.Zero&&seen.Add(h)&&seen.Count<=64;h=GetWindow(h,GwNext)) {
+                if(GetParent(h)!=dialog||!Owned(h,owner)||!ClassName(h).Equals("STATIC",StringComparison.OrdinalIgnoreCase))continue;
+                string text=ReadText(h).Replace("\r\n","\n");
+                foreach(string prefix in prefixes) {
+                    if(!text.StartsWith(prefix,StringComparison.Ordinal)||!text.EndsWith(suffix,StringComparison.Ordinal)||text.Length<=prefix.Length+suffix.Length)continue;
+                    string raw=text.Substring(prefix.Length,text.Length-prefix.Length-suffix.Length);long ms;
+                    if(!System.Text.RegularExpressions.Regex.IsMatch(raw,@"\A[0-9]{1,6}\z")||!Int64.TryParse(raw,out ms)||ms<0||ms>300000)continue;
+                    if(!matches.Contains(text)){matches.Add(text);observed=ms;}
+                }
+            }
+            if(matches.Count!=1)throw new InvalidOperationException("Exact local HTTP 200 / observed load interval absent or ambiguous; dialog untouched");
+            Console.WriteLine("Connection diagnostic verified: HTTP 200, observed load ms="+observed);
+            exact=matches.ToArray();
+        }
         if(!PrivacyDialogText(dialog,owner,exact)) throw new InvalidOperationException("Unexpected origin/transport diagnostic; not dismissed automatically");
         return PressVerifiedInformationalOk(root,owner,dialog,exact);
     }
@@ -762,7 +784,7 @@ public static class ChromeRustQaWin32
     }
     public static void SelectTab(IntPtr root, uint owner, string caption)
     {
-        if (caption != "Fixture One" && caption != "Fixture Two" && caption != "Fixture Long A" && caption != "Fixture Long B")
+        if (caption != "Fixture One" && caption != "Fixture Two" && caption != "Fixture Long A" && caption != "Fixture Long B" && caption != "Fixture VP9 1080p" && caption != "Fixture VP9 2160p" && caption != "Fixture AV1 1080p" && caption != "Fixture AV1 2160p")
             throw new InvalidOperationException("Only fixture tab titles allowed");
         List<IntPtr> matches = new List<IntPtr>();
         foreach (IntPtr child in DynamicButtons(root, owner))
@@ -778,7 +800,7 @@ public static class ChromeRustQaWin32
         Send(matches[0], BmClick, 0, IntPtr.Zero);
     }
     public static void CloseFixtureTab(IntPtr root,uint owner,string title) {
-        if(title!="Fixture One"&&title!="Fixture Two"&&title!="Fixture Long A"&&title!="Fixture Long B")
+        if(title!="Fixture One"&&title!="Fixture Two"&&title!="Fixture Long A"&&title!="Fixture Long B"&&title!="Fixture VP9 1080p"&&title!="Fixture VP9 2160p"&&title!="Fixture AV1 1080p"&&title!="Fixture AV1 2160p")
             throw new InvalidOperationException("Only exact fixture tab titles allowed for close");
         string closeCaption="Закрыть вкладку: "+title;
         List<IntPtr> matches=new List<IntPtr>();int titles=0;
@@ -791,6 +813,106 @@ public static class ChromeRustQaWin32
         IntPtr close=matches[0];CheckChild(root,owner,close,"BUTTON");
         if(ReadText(close)!=closeCaption)throw new InvalidOperationException("Fixture close control was recreated before click");
         Send(close,BmClick,0,IntPtr.Zero);
+    }
+    // Read-only actual CEF Media diagnostic, on the four exact local fixtures.
+    // Never use arbitrary modal captions, URLs, keyboard injection or raw logs.
+    static void CheckMatrixVideoPage(IntPtr root,uint owner,string url,bool requireAddress=true) {
+        CheckHost(root,owner);
+        Uri uri;
+        if(!Uri.TryCreate(url,UriKind.Absolute,out uri)||uri.Scheme!="http"||uri.Host!="127.0.0.1"||
+           !String.IsNullOrEmpty(uri.UserInfo)||!String.IsNullOrEmpty(uri.Query)||!String.IsNullOrEmpty(uri.Fragment)||
+           !(uri.AbsolutePath=="/video-proof/vp9-1080p"||uri.AbsolutePath=="/video-proof/vp9-2160p"||
+             uri.AbsolutePath=="/video-proof/av1-1080p"||uri.AbsolutePath=="/video-proof/av1-2160p")||(requireAddress&&Address(root,owner)!=url))
+            throw new InvalidOperationException("Only the exact active local video fixture is allowed");
+    }
+    public static void PostVideoDiagnostic(IntPtr root,uint owner,string url) {
+        CheckMatrixVideoPage(root,owner,url);
+        if(!SettingsCategory(root,owner,48,"Раздел Обновления"))throw new InvalidOperationException("Expected selected Updates section");
+        IntPtr child=ExactButton(root,owner,37);CheckChild(root,owner,child,"BUTTON");
+        if(ReadText(child)!="Графика и видео (Ctrl+Shift+G)")throw new InvalidOperationException("Unexpected diagnostics control caption");
+        if(!PostMessage(child,BmClick,UIntPtr.Zero,IntPtr.Zero))throw new InvalidOperationException("Posting owned diagnostics control failed");
+    }
+    public sealed class VideoDiagnostic {
+        public string Status {get;set;}
+        public string Reason {get;set;}
+        public int PlayerCount {get;set;}
+        public string Decoder {get;set;}
+        public string PlatformFlag {get;set;}
+        public string ReportedSize {get;set;}
+    }
+    public static VideoDiagnostic ParseVideoDiagnostic(string text,int width,int height) {
+        // Pure parse of the product's bounded privacy-minimal labels only.
+        // A missing/unrecognized/ambiguous key is never a hardware-decode PASS.
+        if(text==null||text.Length>4095||(width!=1920&&width!=3840)||(height!=1080&&height!=2160)||width*9!=height*16)
+            throw new InvalidOperationException("Unexpected diagnostic fixture dimensions or report size");
+        var sections=text.Replace("\r\n","\n").Split(new[]{"\n\n"},StringSplitOptions.None);
+        if(sections.Length!=3)throw new InvalidOperationException("Unexpected owned GPU diagnostic sections");
+        var head=sections[0].Split('\n');
+        if(head.Length!=3||
+           !(head[0]=="Аппаратное ускорение: Включено (настройка Chromium)"||head[0]=="Аппаратное ускорение: Выключено (настройка Chromium)"||head[0]=="Аппаратное ускорение: Неизвестно (настройка недоступна)")||
+           !(head[1]=="Движок: CEF / Chromium 158, архитектура x86_64."||head[1]=="Движок: CEF / Chromium 158, архитектура x86.")||
+           head[2]!="Настройка не доказывает аппаратное декодирование текущего видео."||
+           sections[2]!="Для проверки физической GPU: Диспетчер задач → Производительность → GPU → Video Decode. Подробности плеера: локальный DevTools (F12) → More tools → Media → Players/Properties и Timeline.\nНи настройки GPU, ни кодеки, ни данные страницы не изменены.")
+            throw new InvalidOperationException("Unexpected owned diagnostic header or disclaimer");
+        var lines=sections[1].Split('\n');
+        var result=new VideoDiagnostic{Status="NOT_PROVEN",Reason="No exact one-player decoder observation",PlayerCount=0,Decoder="unknown",PlatformFlag="unknown",ReportedSize="unknown"};
+        const string prefix="CEF Media: ", unknown=" Текущий декодер неизвестен.", limited="Снимок ограничен; возможны дополнительные плееры или свойства.";
+        var reasons=new[]{"данные текущих плееров не получены.","снимок недоступен.","CEF не подтвердил локальную подписку/снимок.","текущий документ изменился.",
+            "Текущий документ не подтверждён CEF.","Активная вкладка ещё не готова.","Вкладка уже закрыта.","Вкладка уже закрывается.","Вкладка уже изменена.",
+            "CEF UI ещё не готов.","Документ ещё не подтверждён CEF; дождитесь загрузки и повторите снимок.","Текущая вкладка ещё меняется; дождитесь стабильного адреса и повторите снимок.","Снимок недоступен для текущего временного адреса.","У текущей вкладки уже открыт DevTools. Используйте его раздел Media или закройте его и повторите снимок.",
+            "CEF не зарегистрировал локальное наблюдение Media.","CEF не принял локальное наблюдение Media."};
+        foreach(string reason in reasons){if(lines[0]==prefix+reason+unknown){if(lines.Length!=1&&(lines.Length!=2||lines[1]!=limited))throw new InvalidOperationException("Unexpected extra diagnostic text");result.Reason=reason;return result;}}
+        var count=System.Text.RegularExpressions.Regex.Match(lines[0],@"^CEF Media: получено сведений о плеерах текущей вкладки: ([1-8])\.$");
+        if(!count.Success)throw new InvalidOperationException("Unexpected Media player count");
+        result.PlayerCount=int.Parse(count.Groups[1].Value);
+        var videoNames=new HashSet<string>{"неизвестно","FFmpegVideoDecoder","VpxVideoDecoder","AomVideoDecoder","Dav1dVideoDecoder","Dav2dVideoDecoder","MojoVideoDecoder","DecryptingVideoDecoder","D3D11VideoDecoder","D3D12VideoDecoder","VideoDecoderBroker","MediaCodecVideoDecoder","VideoToolboxVideoDecoder","VaapiVideoDecoder","OOPVideoDecoder"};
+        var audioNames=new HashSet<string>{"неизвестно","FFmpegAudioDecoder","MojoAudioDecoder","DecryptingAudioDecoder","AudioDecoderBroker","MediaFoundationAudioDecoder","OpusAudioDecoder","SymphoniaAudioDecoder"};
+        var states=new[]{"нет подтверждённого события воспроизведения","последнее событие: воспроизведение","последнее событие: пауза","последнее событие: окончание","последнее событие: приостановка"};
+        int line=1;
+        for(int player=1;player<=result.PlayerCount;player++) {
+            if(line+2>=lines.Length||!Array.Exists(states,x=>lines[line]=="Плеер "+player+": "+x+"."))throw new InvalidOperationException("Unexpected Media state");
+            line++;
+            var dec=System.Text.RegularExpressions.Regex.Match(lines[line++],@"^  Видео: ([^;]+); аудио: ([^.]+)\.$");
+            var plat=System.Text.RegularExpressions.Regex.Match(lines[line++],@"^  kIsPlatformVideoDecoder: (true|false|неизвестно)\.$");
+            if(!dec.Success||!videoNames.Contains(dec.Groups[1].Value)||!audioNames.Contains(dec.Groups[2].Value)||!plat.Success)throw new InvalidOperationException("Unexpected decoder or platform label");
+            string size="unknown";
+            if(line<lines.Length&&lines[line].StartsWith("  Размер: ",StringComparison.Ordinal)){
+                var m=System.Text.RegularExpressions.Regex.Match(lines[line++],@"^  Размер: ([1-9][0-9]{0,4})×([1-9][0-9]{0,4})\.$");
+                if(!m.Success||int.Parse(m.Groups[1].Value)>32768||int.Parse(m.Groups[2].Value)>32768)throw new InvalidOperationException("Unexpected Media dimensions");
+                size=m.Groups[1].Value+"x"+m.Groups[2].Value;
+            }
+            // Exactly one player on the exact owned active fixture document.
+            if(result.PlayerCount==1){
+                result.Decoder=dec.Groups[1].Value=="неизвестно"?"unknown":dec.Groups[1].Value;
+                result.PlatformFlag=plat.Groups[1].Value=="неизвестно"?"unknown":plat.Groups[1].Value;
+                result.ReportedSize=size;
+                if(result.Decoder!="unknown"&&(size=="unknown"||size==width+"x"+height)){result.Status="OBSERVED";result.Reason="Exact active fixture CEF Media player";}
+            }
+        }
+        if(line>=lines.Length||lines[line++]!="Флаг платформенного декодера и имя получены от Chromium, но не измеряют загрузку физической GPU."||
+           (line!=lines.Length&&(line+1!=lines.Length||lines[line]!=limited)))throw new InvalidOperationException("Unexpected Media footer");
+        if(line<lines.Length&&lines[line]==limited){result.Status="NOT_PROVEN";result.Reason="Bounded snapshot incomplete";}
+        return result;
+    }
+    public static VideoDiagnostic DismissVideoDiagnostic(IntPtr root,uint owner,string url,int width,int height) {
+        // The modal may temporarily disable its parent's address edit. Its
+        // ownership, URL allowlist and exact text are verified here; after its
+        // dismissal the runner rechecks the visible address/document identity.
+        CheckMatrixVideoPage(root,owner,url,false);
+        const string caption="Chrome-Rust — Графика и видео";
+        IntPtr dialog=PrivacyDialog(root,owner,caption);
+        if(dialog==IntPtr.Zero)return null;
+        var found=new List<string>();var seen=new HashSet<IntPtr>();
+        for(IntPtr child=GetWindow(dialog,GwChild);child!=IntPtr.Zero&&seen.Add(child)&&seen.Count<=64;child=GetWindow(child,GwNext)){
+            if(GetParent(child)!=dialog||!Owned(child,owner)||!ClassName(child).Equals("STATIC",StringComparison.OrdinalIgnoreCase))continue;
+            string text=ReadText(child).Replace("\r\n","\n");
+            if(text.StartsWith("Аппаратное ускорение: ",StringComparison.Ordinal))found.Add(text);
+        }
+        if(found.Count==0)return null;
+        if(found.Count!=1)throw new InvalidOperationException("Ambiguous owned diagnostic text");
+        VideoDiagnostic result=ParseVideoDiagnostic(found[0],width,height);
+        if(!PressVerifiedInformationalOk(root,owner,dialog,new[]{found[0]},caption))return null;
+        return result;
     }
     public static string DownloadCaption(IntPtr root, uint owner, string filename, string state)
     {

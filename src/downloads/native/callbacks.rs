@@ -64,11 +64,14 @@ impl DownloadManager {
             cef_id,
             selected,
             actual: None,
-            label: if safe_filename(OsStr::new(&name)) {
-                name
-            } else {
-                "Недопустимое имя файла".to_owned()
-            },
+            presentation: Presentation::new(
+                id,
+                if safe_filename(OsStr::new(&name)) {
+                    name
+                } else {
+                    "Недопустимое имя файла".to_owned()
+                },
+            ),
             callback: None,
             state,
             received: 0,

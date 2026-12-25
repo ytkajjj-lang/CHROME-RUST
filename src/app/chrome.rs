@@ -180,19 +180,7 @@ impl App {
         }
         self.tick_updates();
         self.tick_privacy();
-        while let Ok(result) = self.writer.reports.try_recv() {
-            if let Err(e) = result {
-                self.status(&format!("Не удалось сохранить сессию: {e}"));
-                self.dirty = true;
-            }
-        }
-        if self.dirty
-            && self.last_save.elapsed() >= Duration::from_secs(2)
-            && self.writer.offer(&self.model)
-        {
-            self.dirty = false;
-            self.last_save = Instant::now();
-        }
+        self.tick_profile();
     }
 
     pub(super) fn command(&mut self, cmd: Command) {

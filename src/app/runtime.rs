@@ -155,6 +155,7 @@ impl App {
                 let _ = self.downloads.cancel(item.id);
             }
         }
+        self.cancel_media_probe();
         crate::cef_browser::begin_inspector_shutdown();
         for (_, browser_id) in self.life.begin_shutdown() {
             if let Some(v) = self.views.get(&browser_id) {
@@ -169,14 +170,11 @@ impl App {
         self.views.clear();
         self.creating_urls.clear();
         self.events.borrow_mut().clear();
-        self.writer.finish(&self.model);
-        for result in self.writer.reports.try_iter() {
-            if let Err(e) = result {
-                show_error(
-                    Some(self.window.hwnd()),
-                    &format!("Не удалось сохранить сессию: {e}"),
-                );
-            }
+        if let Err(e) = self.writer.finish(&self.model) {
+            show_error(
+                Some(self.window.hwnd()),
+                &format!("Не удалось сохранить сессию: {e}"),
+            );
         }
         self.window.destroy();
     }
@@ -216,6 +214,12 @@ impl App {
                 if let Some(evt) = evt {
                     self.event(evt);
                 }
+                if !self.life.is_shutting_down() {
+                    self.poll_media_probe();
+                }
+            }
+            if !self.life.is_shutting_down() {
+                self.poll_media_probe();
             }
             crate::cef_browser::pump_inspector_closes();
             if self.life.ready_to_shutdown() && crate::cef_browser::inspectors_drained() {

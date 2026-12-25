@@ -504,3 +504,177 @@ fn new_download_admission_limits_active_writes() {
         }
     }
 }
+
+fn displayed(state: State) -> ViewState {
+    ViewState {
+        state,
+        received: 1024,
+        total: Some(4096),
+        rate: if state == State::Running { 2048 } else { 0 },
+        eta: if state == State::Running {
+            Some(62)
+        } else {
+            None
+        },
+        pending: None,
+        unconfirmed: false,
+        callback_present: matches!(state, State::Running | State::Paused | State::Interrupted),
+        actual_present: true,
+        folder_available: state == State::Complete,
+    }
+}
+
+#[test]
+fn exact_download_presentation_cache_preserves_actions_and_messages() {
+    use std::rc::Rc;
+    let mut row = Presentation::new(17, "имя.EXE".into());
+    let running = displayed(State::Running);
+    let first = row.snapshot(running);
+    let caption = "имя.EXE · Загружается · 1.0 КиБ / 4.0 КиБ · 2.0 КиБ/с · 00:01:02 · потенциально исполняемый файл/ярлык: браузер не запускает";
+    assert_eq!(first.caption, caption);
+    assert_eq!(first.control_key(), (17, 0b0101));
+    assert!(Rc::ptr_eq(&first, &row.snapshot(running)));
+    let mut changed = running;
+    changed.received += 1024;
+    let progress = row.snapshot(changed);
+    assert_eq!(progress.control_key(), first.control_key());
+    assert!(progress.caption.contains("2.0 КиБ / 4.0 КиБ"));
+    assert!(!Rc::ptr_eq(&progress, &first));
+    assert_eq!(
+        first.caption, caption,
+        "UI-held old snapshot stays immutable"
+    );
+    changed.total = None;
+    assert!(!row.snapshot(changed).caption.contains(" / "));
+    changed.rate = 0;
+    changed.eta = None;
+    assert!(row.snapshot(changed).caption.contains("0 Б/с"));
+    assert!(!row.snapshot(changed).caption.contains("00:01:02"));
+    // Pending, confirmed, timeout and late callback changes must all invalidate
+    // actions/labels. This exercises the very snapshot used by native Item::view.
+    for state in [
+        State::Running,
+        State::Paused,
+        State::Interrupted,
+        State::Complete,
+        State::Cancelled,
+        State::Failed,
+    ] {
+        for pending in [
+            None,
+            Some(Action::Pause),
+            Some(Action::Resume),
+            Some(Action::Cancel),
+        ] {
+            for callback in [false, true] {
+                for actual in [false, true] {
+                    for unconfirmed in [false, true] {
+                        for folder in [false, true] {
+                            let v = ViewState {
+                                pending,
+                                callback_present: callback,
+                                actual_present: actual,
+                                unconfirmed,
+                                folder_available: folder,
+                                ..displayed(state)
+                            };
+                            let rendered = row.snapshot(v);
+                            let active = state.active() || pending == Some(Action::Resume);
+                            let pause =
+                                callback && actual && pending.is_none() && state == State::Running;
+                            let resume = callback
+                                && actual
+                                && pending.is_none()
+                                && matches!(state, State::Paused | State::Interrupted);
+                            let cancel =
+                                callback && state.active() && pending != Some(Action::Cancel);
+                            assert_eq!(rendered.active, active);
+                            assert_eq!(
+                                rendered.control_key(),
+                                (
+                                    17,
+                                    u8::from(pause)
+                                        | u8::from(resume) << 1
+                                        | u8::from(cancel) << 2
+                                        | u8::from(!active && folder) << 3
+                                )
+                            );
+                            assert_eq!(
+                                rendered.caption.contains("команда не подтверждена движком"),
+                                unconfirmed && pending.is_none()
+                            );
+                            assert_eq!(
+                                rendered.caption.contains("можно попробовать продолжить"),
+                                state == State::Interrupted && resume
+                            );
+                            assert_eq!(
+                                rendered.caption.contains("запрошена пауза"),
+                                pending == Some(Action::Pause)
+                            );
+                            assert_eq!(
+                                rendered.caption.contains("запрошено продолжение"),
+                                pending == Some(Action::Resume)
+                            );
+                            assert_eq!(
+                                rendered.caption.contains("запрошена отмена"),
+                                pending == Some(Action::Cancel)
+                            );
+                            assert!(Rc::ptr_eq(&rendered, &row.snapshot(v)));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let complete = row.snapshot(displayed(State::Complete));
+    assert_eq!(complete.control_key(), (17, 0b1000));
+    let old = Rc::downgrade(&complete);
+    drop(complete);
+    row.snapshot(displayed(State::Failed));
+    assert!(
+        old.upgrade().is_none(),
+        "cache retains only latest snapshot"
+    );
+    assert!(!first.folder_available);
+}
+
+#[test]
+fn one_active_download_does_not_rebuild_200_settled_presentations() {
+    use std::rc::Rc;
+    const SETTLED: usize = 200;
+    // Same 500ms cadence as App Tick. A sustained hour with one transfer and
+    // 200 completed rows; exclude the same initial panel snapshot on both sides.
+    const TICKS: usize = 7_200;
+    let complete = displayed(State::Complete);
+    let mut settled: Vec<_> = (0..SETTLED)
+        .map(|id| Presentation::new(id as u64, format!("fixture-{id}.bin")))
+        .collect();
+    let retained: Vec<_> = settled.iter_mut().map(|r| r.snapshot(complete)).collect();
+    let mut active = Presentation::new(SETTLED as u64, "active.bin".into());
+    let mut current = active.snapshot(displayed(State::Running));
+    let mut rebuilt = 0;
+    for tick in 1..=TICKS {
+        let next = active.snapshot(ViewState {
+            received: 1024 + tick as u64,
+            ..displayed(State::Running)
+        });
+        rebuilt += usize::from(!Rc::ptr_eq(&current, &next));
+        assert_eq!(current.control_key(), next.control_key());
+        current = next;
+        for (row, old) in settled.iter_mut().zip(&retained) {
+            let new = row.snapshot(complete);
+            rebuilt += usize::from(!Rc::ptr_eq(old, &new));
+            assert_eq!(new.control_key(), old.control_key());
+        }
+    }
+    // In beta.5 every changed poll called Item::view() for every row and
+    // Window created a caption/map/set for all of them. These are counts of
+    // actual immutable snapshot rebuilds, not OS/CEF/device CPU or FPS claims.
+    assert_eq!(rebuilt, TICKS);
+    let previous = (SETTLED + 1) * TICKS;
+    assert_eq!(previous, 1_447_200);
+    println!(
+        "download row builds: beta.5 {previous}, cached {rebuilt}, unchanged avoided {}",
+        previous - rebuilt
+    );
+}

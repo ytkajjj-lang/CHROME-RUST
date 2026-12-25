@@ -347,12 +347,15 @@ fn same_version_verified_older_channel_and_missing_platform_fail_closed() {
         Ok(None)
     );
     assert_eq!(transport.requests.borrow().len(), 3);
-    let transport = Fake::new(vec![response(200, encoded(&channel("0.1.0-beta.3")), None)]);
+    let older = "0.1.0-beta.3";
+    let mut responses = metadata_responses(older);
+    responses.push(response(200, side_bytes(older, "x64"), None));
+    let transport = Fake::new(responses);
     assert_eq!(
         check_with(&transport, CURRENT, Platform::WindowsX64),
         Err(UpdateError::StaleChannel)
     );
-    assert_eq!(transport.requests.borrow().len(), 1);
+    assert_eq!(transport.requests.borrow().len(), 3);
     let mut chan = channel(NEW);
     chan["platforms"]
         .as_object_mut()
@@ -370,6 +373,27 @@ fn same_version_verified_older_channel_and_missing_platform_fail_closed() {
         Err(UpdateError::UnsupportedPlatform)
     );
     assert!(transport.requests.borrow().is_empty());
+}
+
+#[test]
+fn older_channel_is_not_reported_verified_without_matching_release_and_sidecar() {
+    let older = "0.1.0-beta.3";
+    let mut responses = metadata_responses(older);
+    responses.push(response(200, side_bytes(CURRENT, "x64"), None));
+    let transport = Fake::new(responses);
+    assert_eq!(
+        check_with(&transport, CURRENT, Platform::WindowsX64),
+        Err(UpdateError::Integrity)
+    );
+    assert_eq!(transport.requests.borrow().len(), 3);
+    let mut responses = vec![response(200, encoded(&channel(older)), None)];
+    responses.push(response(503, vec![], None));
+    let transport = Fake::new(responses);
+    assert_eq!(
+        check_with(&transport, CURRENT, Platform::WindowsX64),
+        Err(UpdateError::HttpStatus(503))
+    );
+    assert_eq!(transport.requests.borrow().len(), 2);
 }
 
 #[test]

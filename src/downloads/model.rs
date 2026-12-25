@@ -1,5 +1,10 @@
 //! Event-confirmed download lifecycle and smoothed speed/ETA.
-use std::time::{Duration, Instant};
+use crate::app_types::DownloadView;
+use std::{
+    ffi::OsStr,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 #[derive(Debug, Default)]
 pub struct Speed {
     last: Option<(Instant, u64)>,
@@ -62,14 +67,6 @@ impl Pending {
     pub fn expired(self, now: Instant) -> bool {
         now.saturating_duration_since(self.since) >= std::time::Duration::from_secs(8)
     }
-    #[cfg(windows)]
-    pub fn label(self) -> &'static str {
-        match self.action {
-            Action::Pause => "запрошена пауза",
-            Action::Resume => "запрошено продолжение",
-            Action::Cancel => "запрошена отмена",
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -85,8 +82,7 @@ impl State {
     pub fn active(self) -> bool {
         matches!(self, Self::Running | Self::Paused)
     }
-    #[cfg(windows)]
-    pub fn label(self) -> &'static str {
+    fn label(self) -> &'static str {
         match self {
             Self::Running => "Загружается",
             Self::Paused => "Пауза",
@@ -96,6 +92,128 @@ impl State {
             Self::Failed => "Ошибка загрузки",
         }
     }
+}
+
+/// Exact, scalar inputs to one download row's visible caption and actions.
+/// No path, CEF callback, or mutable UI/native state enters this snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ViewState {
+    pub state: State,
+    pub received: u64,
+    pub total: Option<u64>,
+    pub rate: u64,
+    pub eta: Option<u64>,
+    pub pending: Option<Action>,
+    pub unconfirmed: bool,
+    pub callback_present: bool,
+    pub actual_present: bool,
+    pub folder_available: bool,
+}
+impl ViewState {
+    fn active(self) -> bool {
+        self.state.active() || self.pending == Some(Action::Resume)
+    }
+    fn ready(self) -> bool {
+        self.callback_present && self.actual_present
+    }
+    fn can_resume(self) -> bool {
+        self.ready()
+            && self.pending.is_none()
+            && matches!(self.state, State::Paused | State::Interrupted)
+    }
+}
+
+/// One bounded presentation per owned download item. The ID and safe label
+/// never change during an item's lifetime. Reuse an Rc rather than cloning
+/// its caption/path or formatting settled rows on every other item's progress.
+#[derive(Debug)]
+pub struct Presentation {
+    id: u64,
+    label: String,
+    executable_warning: bool,
+    cached: Option<(ViewState, Rc<DownloadView>)>,
+}
+impl Presentation {
+    pub fn new(id: u64, label: String) -> Self {
+        let executable_warning = super::boundary::potentially_executable(OsStr::new(&label));
+        Self {
+            id,
+            label,
+            executable_warning,
+            cached: None,
+        }
+    }
+    pub fn snapshot(&mut self, state: ViewState) -> Rc<DownloadView> {
+        if let Some((previous, view)) = &self.cached
+            && *previous == state
+        {
+            return view.clone();
+        }
+        // Construct the exact legacy caption only on a changed presentation.
+        let mut caption = format!(
+            "{} · {} · {}",
+            self.label,
+            state.state.label(),
+            size(state.received)
+        );
+        if let Some(total) = state.total {
+            caption.push_str(&format!(" / {}", size(total)));
+        }
+        if state.state == State::Running {
+            caption.push_str(&format!(" · {}/с", size(state.rate)));
+            if let Some(seconds) = state.eta {
+                caption.push_str(&format!(
+                    " · {:02}:{:02}:{:02}",
+                    seconds / 3600,
+                    seconds / 60 % 60,
+                    seconds % 60
+                ));
+            }
+        }
+        if self.executable_warning {
+            caption.push_str(" · потенциально исполняемый файл/ярлык: браузер не запускает");
+        }
+        if let Some(action) = state.pending {
+            caption.push_str(" · ");
+            caption.push_str(match action {
+                Action::Pause => "запрошена пауза",
+                Action::Resume => "запрошено продолжение",
+                Action::Cancel => "запрошена отмена",
+            });
+        } else if state.unconfirmed {
+            caption.push_str(" · команда не подтверждена движком");
+        }
+        if state.state == State::Interrupted && state.can_resume() {
+            caption.push_str(" · можно попробовать продолжить");
+        }
+        let view = Rc::new(DownloadView {
+            id: self.id,
+            caption,
+            folder_available: state.folder_available,
+            active: state.active(),
+            can_pause: state.ready() && state.pending.is_none() && state.state == State::Running,
+            can_resume: state.can_resume(),
+            can_cancel: state.callback_present
+                && state.state.active()
+                && state.pending != Some(Action::Cancel),
+        });
+        self.cached = Some((state, view.clone()));
+        view
+    }
+}
+
+fn size(bytes: u64) -> String {
+    if bytes < 1024 {
+        return format!("{bytes} Б");
+    }
+    let units = ["КиБ", "МиБ", "ГиБ", "ТиБ"];
+    let mut value = bytes as f64 / 1024.0;
+    let mut i = 0;
+    while value >= 1024.0 && i < units.len() - 1 {
+        value /= 1024.0;
+        i += 1;
+    }
+    format!("{value:.1} {}", units[i])
 }
 
 /// No periodic row scans or formatting when all downloads are settled.

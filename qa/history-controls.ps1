@@ -140,8 +140,29 @@ try {
     $step='disable clears new entry and writes disabled empty tombstone'
     Navigate-One $Browser $root $owner ($base+'/one?second=fixture#local')
     Wait-Until $Browser 'recorded entry before disable' { History-Is $true @($base+'/one') }
-    Action $Browser $root $owner 'disable'
-    Wait-Until $Browser $step { (History-Is $false @()) -and [ChromeRustQaWin32]::HistoryRecordingText($root,$owner) -eq 'Запись истории выключена' }
+    # Deny replacement, not reading, of this single verified disposable file.
+    # This is a real NTFS sharing failure, NOT a timing/slow-drive measurement.
+    # No time-based worker hooks, production flags, user files, or ACL changes.
+    $held=$null
+    try {
+        $held=[IO.File]::Open($historyPath,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+        Action $Browser $root $owner 'disable'
+        Wait-Until $Browser 'explicit disk failure visible without a blocking error window' {
+            ([ChromeRustQaWin32]::SecurityStatus($root,$owner)).StartsWith('Не удалось сохранить профиль:')
+        }
+        if (!(History-Is $true @($base+'/one')) -or [ChromeRustQaWin32]::HistoryRecordingText($root,$owner) -ne 'Запись истории выключена') { throw 'Disk error did not preserve the previous checkpoint and live recording-off state.' }
+        $url=$base+'/one?during=write-failure#local'
+        $oneBefore=Completed '/one'; $jsBefore=Completed '/render-ready' 204
+        [ChromeRustQaWin32]::Navigate($root,$owner,$url)
+        Wait-Until $Browser 'new loopback HTTP and renderer callback while profile replacement is denied' {
+            (Completed '/one') -gt $oneBefore -and (Completed '/render-ready' 204) -gt $jsBefore -and [ChromeRustQaWin32]::Address($root,$owner) -eq $url
+        }
+        if (!(History-Is $true @($base+'/one')) -or (Session-Is $url)) { throw 'Uncommitted profile was reported on disk while writes were denied.' }
+    } finally { if ($held) { $held.Dispose() } }
+    Wait-Until $Browser 'retry persists the latest navigation, history tombstone and matching acknowledgement' {
+        (History-Is $false @()) -and (Session-Is $url) -and [ChromeRustQaWin32]::SecurityStatus($root,$owner) -eq 'Локальная история отключена и очищена.'
+    }
+    Pass-Step 'owned profile: failed disable retained last disk checkpoint; CEF navigation continued; autosave retried and acknowledged after release'
     Navigate-One $Browser $root $owner ($base+'/one')
     if (!(History-Is $false @())) { throw 'Disabled tombstone changed after navigation.' }
     Close-One $Browser

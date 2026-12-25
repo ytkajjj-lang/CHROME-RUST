@@ -16,7 +16,8 @@ $phases=@(
     @{name='security';flags=@{Security=$true}},
     @{name='long-page';flags=@{LongPage=$true}},
     @{name='privacy';flags=@{Privacy=$true}},
-    @{name='required-vp9';flags=@{}}
+    @{name='required-vp9';flags=@{}},
+    @{name='required-video-matrix';flags=@{}}
 )
 $results=[Collections.Generic.List[object]]::new()
 foreach ($phase in $phases) {
@@ -26,6 +27,8 @@ foreach ($phase in $phases) {
         # A previous failure must not hide another independent scenario.
         if ($label -eq 'required-vp9') {
             & $video -Exe $Exe
+        } elseif ($label -eq 'required-video-matrix') {
+            & $video -Exe $Exe -Matrix
         } else {
             $flags=$phase.flags
             & $smoke -Exe $Exe -Architecture $Architecture -StartupSeconds 120 @flags

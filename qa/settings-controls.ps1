@@ -79,6 +79,7 @@ function Status-Class([string]$Status) {
     if ($Status -eq $initial) { return 'NOT_CHECKED' }
     if ($Status -eq $pending) { return 'CHECKING' }
     if ($Status -eq 'Более новой проверенной beta для этой архитектуры нет.') { return 'NO_NEW_BETA' }
+    if ($Status -eq 'Официальная опубликованная beta проверена и старше локальной версии. Понижение не предлагается.') { return 'VERIFIED_OLDER_CHANNEL' }
     if ($Status -match '^Доступна beta v?[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+\. Хеш из API совпал с опубликованным SHA-256\. Файл не скачан и не проверен; beta может быть неподписанной\.$') { return 'VERIFIED_NEW_BETA' }
     if ($Status -match '^Не удалось проверить обновления: .+$') { return 'EXPLICIT_CHECK_ERROR' }
     if ($Status -eq 'Не удалось запустить проверку обновлений.') { throw 'Update worker failed to start (not a reachability skip).' }
@@ -90,9 +91,11 @@ function Complete-Check([System.Diagnostics.Process]$Process,[IntPtr]$Window,[ui
         if ($state -in @('NOT_CHECKED','CHECKING')) { return $false }
         ([ChromeRustQaWin32]::SettingsReleaseAvailable($Window,$PidValue) -eq ($state -eq 'VERIFIED_NEW_BETA'))
     }
-    $state=Status-Class ([ChromeRustQaWin32]::SettingsStatus($Window,$PidValue))
+    $safeStatus=[ChromeRustQaWin32]::SettingsStatus($Window,$PidValue)
+    $state=Status-Class $safeStatus
     if ([ChromeRustQaWin32]::SettingsReleaseAvailable($Window,$PidValue) -ne ($state -eq 'VERIFIED_NEW_BETA')) { throw 'Unexpected release-open control state.' }
-    Write-Host "Settings $Kind check outcome: $state (network failures explicitly reported, never claimed success)"
+    if ($state -eq 'EXPLICIT_CHECK_ERROR') { throw "Actual own GitHub update check did not verify release + checksum: $safeStatus" }
+    Write-Host "Settings $Kind check outcome: $state (real metadata and checksum verified; no installer downloaded)"
     return $state
 }
 function Capture-View([System.Diagnostics.Process]$Process,[IntPtr]$Window,[uint32]$PidValue,[string]$Name,[bool]$Panel) {
@@ -342,7 +345,7 @@ try {
     if ($styled.ExitCode -ne 0) { throw "Owned native caption close exit code $($styled.ExitCode)." }
     if (!(Pref-Is $false) -or (Read-Prefs).search_provider.custom -ne 'https://search.example.org/find?q={query}' -or (Read-Prefs).theme.colors.background -ne '#F5F7FA') { throw 'Final native caption close lost local session or committed preferences.' }
     Pass-Step $step @{native_caption_close=$true;persisted_after_close=$true}
-    [pscustomobject]@{status='PASS';steps=$steps.ToArray();note='Real opt-in/manual check path. EXPLICIT_CHECK_ERROR is not a successful network response. No release opened, installer downloaded or launched. Only fresh isolated profile.'}|ConvertTo-Json -Depth 6|Set-Content -LiteralPath $evidence -Encoding utf8
+    [pscustomobject]@{status='PASS';steps=$steps.ToArray();note='Real opt-in/manual check must validate official channel, exact release metadata and checksum, including older published channels without offering downgrade. Network errors fail this gate. No release opened, installer downloaded or launched. Only fresh isolated profile.'}|ConvertTo-Json -Depth 6|Set-Content -LiteralPath $evidence -Encoding utf8
 } catch {
     $steps.Add([pscustomobject]@{test=$step;result='FAIL';error=$_.Exception.Message})
     [pscustomobject]@{status='FAIL';steps=$steps.ToArray()}|ConvertTo-Json -Depth 6|Set-Content -LiteralPath $evidence -Encoding utf8

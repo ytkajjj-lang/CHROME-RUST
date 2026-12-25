@@ -32,19 +32,81 @@ pub(super) fn show_error(hwnd: Option<HWND>, text: &str) {
 }
 
 impl App {
-    pub(super) fn show_gpu_status(&self) {
+    pub(super) fn show_gpu_status(&mut self) {
+        if self.media_probe.is_some() {
+            self.status("Снимок Media текущей вкладки уже выполняется.");
+            return;
+        }
+        let current = self.model.active();
+        let key = self.current_key();
+        let result = if current.transient_address.is_some() {
+            Err("Снимок недоступен для текущего временного адреса.".to_owned())
+        } else {
+            self.active_view()
+                .ok_or_else(|| "Активная вкладка ещё не готова.".to_owned())
+                .and_then(|v| v.start_media_probe(key.tab_id, key.generation, &current.url))
+        };
+        match result {
+            Ok(probe) => {
+                self.media_probe = Some((key, probe));
+                self.status("Снимаем сведения CEF Media текущей вкладки (2 секунды)…");
+            }
+            Err(reason) => {
+                self.show_gpu_report(&format!("CEF Media: {reason} Текущий декодер неизвестен."))
+            }
+        }
+    }
+    pub(super) fn cancel_media_probe(&mut self) {
+        self.media_probe.take();
+    }
+    pub(super) fn poll_media_probe(&mut self) {
+        let Some((key, probe)) = self.media_probe.as_ref() else {
+            return;
+        };
+        if self.current_key() != *key
+            || self.model.active().transient_address.is_some()
+            || !self.window.can_layout_surface()
+            || self
+                .active_view()
+                .is_none_or(|v| !v.media_probe_current(probe))
+        {
+            self.cancel_media_probe();
+            self.status("Снимок Media отменён: активная вкладка или документ изменились.");
+            return;
+        }
+        if !probe.complete(Instant::now()) {
+            return;
+        }
+        let (_, probe) = self
+            .media_probe
+            .take()
+            .expect("pending media probe invariant");
+        let current = self.model.active();
+        let report = if self
+            .active_view()
+            .is_some_and(|v| v.media_probe_confirmed(&probe, &current.url))
+        {
+            probe.report()
+        } else {
+            "CEF Media: текущий документ изменился. Текущий декодер неизвестен.".into()
+        };
+        // Release subscription before displaying a modal or entering CEF again.
+        drop(probe);
+        self.show_gpu_report(&report);
+    }
+    fn show_gpu_report(&self, report: &str) {
         let setting = match crate::cef_browser::hardware_acceleration_pref() {
             Some(true) => "Включено (настройка Chromium)",
             Some(false) => "Выключено (настройка Chromium)",
             None => "Неизвестно (настройка недоступна)",
         };
         let message = format!(
-            "Аппаратное ускорение: {setting}\n\nДвижок: CEF / Chromium 158, архитектура {}.\nНастройка не доказывает аппаратное декодирование текущего видео.\n\nПроверка: откройте Диспетчер задач → Производительность → GPU → Video Decode и сравните график во время воспроизведения и на паузе.\nВ YouTube откройте «Статистику для сисадминов» и проверьте только поле Codecs (av01 / vp09 / avc1). Поддержка аппаратного декодирования зависит от GPU, драйвера и профиля кодека. CEF самостоятельно выбирает доступный путь.\n\nТекущий декодер: эта настройка не сообщает его. Для фактического плеера откройте локальный DevTools (F12) → More tools → Media → Players/Properties и Timeline; при отсутствии данных декодер остаётся неизвестен.\n\nБраузер не изменял настройки GPU, список совместимости, профиль или кодеки.",
+            "Аппаратное ускорение: {setting}\nДвижок: CEF / Chromium 158, архитектура {}.\nНастройка не доказывает аппаратное декодирование текущего видео.\n\n{report}\n\nДля проверки физической GPU: Диспетчер задач → Производительность → GPU → Video Decode. Подробности плеера: локальный DevTools (F12) → More tools → Media → Players/Properties и Timeline.\nНи настройки GPU, ни кодеки, ни данные страницы не изменены.",
             std::env::consts::ARCH,
         );
         let title = wide("Chrome-Rust — Графика и видео");
         let text = wide(&message);
-        // SAFETY: this is a read-only owned native dialog, both buffers live through the call.
+        // Read-only owned dialog. Both buffers live through the call.
         unsafe {
             MessageBoxW(
                 Some(self.window.hwnd()),
@@ -329,14 +391,7 @@ impl App {
             "Отключить и очистить локальную историю? Текущие вкладки, закладки, cookies и кэш не удаляются."
         };
         if ask(self.window.hwnd(), prompt) {
-            self.history_since = Instant::now();
-            self.model.set_history_enabled(enabled);
-            self.refresh_history();
-            self.commit_history(if enabled {
-                "Локальная история включена."
-            } else {
-                "Локальная история отключена и очищена."
-            });
+            self.change_profile(Change::Recording(enabled));
         }
     }
 
@@ -347,37 +402,16 @@ impl App {
             self.window.hwnd(),
             "Очистить локальную историю? Это не удалит вкладки, закладки, cookies или кэш.",
         ) {
-            self.history_since = Instant::now();
-            self.model.clear_history();
-            self.refresh_history();
-            self.commit_history("Локальная история очищена.");
-        }
-    }
-
-    fn commit_history(&mut self, success: &str) {
-        // Barrier after older async snapshots. Once success is displayed, no
-        // older queued history snapshot can overwrite the cleared file later.
-        match self.save_now() {
-            Ok(()) => {
-                self.status(success);
-            }
-            Err(error) => {
-                self.dirty = true;
-                self.status(&format!("Не удалось сохранить изменение истории: {error}. Очистка/настройка ещё не подтверждена на диске."));
-                show_error(
-                    Some(self.window.hwnd()),
-                    "Изменение истории пока не сохранено на диске. Повторите после устранения ошибки профиля.",
-                );
-            }
+            self.change_profile(Change::ClearHistory);
         }
     }
 }
 
-use crate::update::{Platform, UpdateInfo, check_for_update};
+use crate::update::{Platform, UpdateError, UpdateInfo, check_for_update};
 
 #[derive(Default)]
 pub(super) struct UpdateController {
-    receiver: Option<Receiver<Result<Option<UpdateInfo>, String>>>,
+    receiver: Option<Receiver<Result<Option<UpdateInfo>, UpdateError>>>,
     info: Option<UpdateInfo>,
     status: String,
     last_manual: bool,
@@ -392,6 +426,13 @@ impl App {
             "Проверка обновлений ещё не выполнялась."
         } else {
             &self.updates.status
+        };
+        let pending;
+        let status = if self.writer.startup_unconfirmed() {
+            pending = format!("{status} Настройка автопроверки на диске ещё не подтверждена.");
+            &pending
+        } else {
+            status
         };
         self.window.set_settings(
             self.model.prefs.check_updates_on_start,
@@ -414,8 +455,7 @@ impl App {
             .name("chrome-rust-update".into())
             .spawn(move || {
                 let result = Platform::current()
-                    .and_then(|platform| check_for_update(env!("CARGO_PKG_VERSION"), platform))
-                    .map_err(|error| error.to_string());
+                    .and_then(|platform| check_for_update(env!("CARGO_PKG_VERSION"), platform));
                 let _ = sender.send(result);
             });
         self.updates.info = None;
@@ -436,7 +476,7 @@ impl App {
         let result = match receiver.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => Err("Проверка завершилась без ответа.".into()),
+            Err(mpsc::TryRecvError::Disconnected) => Err(UpdateError::WorkerDisconnected),
         };
         self.updates.receiver = None;
         let (status, info) = match result {
@@ -451,6 +491,7 @@ impl App {
                 "Более новой проверенной beta для этой архитектуры нет.".into(),
                 None,
             ),
+            Err(UpdateError::StaleChannel) => (UpdateError::StaleChannel.to_string(), None),
             Err(error) => (format!("Не удалось проверить обновления: {error}"), None),
         };
         self.updates.status = status;
@@ -471,27 +512,7 @@ impl App {
         {
             return;
         }
-        self.model.prefs.check_updates_on_start = enabled;
-        match self.save_now() {
-            Ok(()) => {
-                self.status(if enabled {
-                    "Автопроверка при следующем запуске включена."
-                } else {
-                    "Автопроверка выключена."
-                });
-            }
-            Err(error) => {
-                // The user explicitly changed this setting; retry current state
-                // through normal autosave, without claiming it is durable yet.
-                self.dirty = true;
-                self.status(&format!("Настройка пока не сохранена: {error}"));
-                show_error(
-                    Some(self.window.hwnd()),
-                    "Настройка проверки обновлений пока не сохранена на диске.",
-                );
-            }
-        }
-        self.refresh_settings();
+        self.change_profile(Change::StartupCheck(enabled));
     }
 
     pub(super) fn open_verified_update(&mut self) {

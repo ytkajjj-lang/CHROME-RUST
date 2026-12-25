@@ -7,6 +7,7 @@ param(
     [int]$TimeoutSeconds = 90
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'video-timing.ps1')
 if ($env:OS -ne 'Windows_NT') { throw 'Media smoke requires Windows.' }
 if ($TimeoutSeconds -lt 10 -or $TimeoutSeconds -gt 90) { throw 'Invalid timeout.' }
 $base = [string]$Manifest.base_url
@@ -99,64 +100,7 @@ function Verified-Download {
     catch { return $false }
 }
 function Resource-Snapshot([string]$Phase) {
-    # Query only direct descendants of already validated, live process IDs.
-    # Creation timestamps reject a recycled PID/parent relationship. No command lines.
-    $start = [DateTime]::UtcNow
-    $Browser.Refresh()
-    if ($Browser.HasExited -or $Browser.StartTime.ToUniversalTime() -ne $ownerStarted) {
-        throw 'QA browser PID changed while measuring.'
-    }
-    $pending = New-Object 'System.Collections.Generic.Queue[object]'
-    $pending.Enqueue([pscustomobject]@{ id=$owner; parent=[uint32]0; started=$ownerStarted })
-    $seen = New-Object 'System.Collections.Generic.HashSet[uint32]'
-    $rows = New-Object 'System.Collections.Generic.List[object]'
-    $exited = 0
-    $enumerationErrors = 0
-    while ($pending.Count -gt 0) {
-        $item = $pending.Dequeue()
-        if (!$seen.Add([uint32]$item.id)) { continue }
-        if ($seen.Count -gt 256) { throw 'Unexpectedly large fixture browser process tree.' }
-        $p = $null
-        try {
-            $p = Get-Process -Id $item.id -ErrorAction Stop
-            $started = $p.StartTime.ToUniversalTime()
-            if ($started -ne $item.started) { $exited++; continue }
-            $rows.Add([pscustomobject]@{ pid=[uint32]$p.Id; parent_pid=[uint32]$item.parent;
-                started_utc=$started.ToString('o'); cpu_ticks=[int64]$p.TotalProcessorTime.Ticks;
-                private_bytes=[int64]$p.PrivateMemorySize64; working_set_bytes=[int64]$p.WorkingSet64 })
-            try {
-                $children = @(Get-CimInstance -ClassName Win32_Process -Filter ("ParentProcessId = " + [uint32]$item.id) -Property ProcessId,ParentProcessId,CreationDate -ErrorAction Stop)
-            } catch {
-                $enumerationErrors++
-                continue
-            }
-            # If the parent exited during WMI query, don't walk its stale PID.
-            $p.Refresh()
-            if ($p.HasExited -or $p.StartTime.ToUniversalTime() -ne $started) { $exited++; continue }
-            foreach ($child in $children) {
-                if ([uint32]$child.ParentProcessId -ne [uint32]$item.id -or !$child.CreationDate) { continue }
-                try {
-                    $cp = Get-Process -Id ([uint32]$child.ProcessId) -ErrorAction Stop
-                    $cs = $cp.StartTime.ToUniversalTime()
-                    $cp.Dispose()
-                    $wmiTime = ([DateTime]$child.CreationDate).ToUniversalTime()
-                    # CIM creation timestamp rounds to microseconds, not .NET ticks.
-                    if ($cs -lt $started -or [Math]::Abs(($cs-$wmiTime).TotalMilliseconds) -gt 5) { $exited++; continue }
-                    $pending.Enqueue([pscustomobject]@{ id=[uint32]$child.ProcessId; parent=[uint32]$item.id; started=$cs })
-                } catch { $exited++ }
-            }
-        } catch { $exited++ }
-        finally { if ($p) { $p.Dispose() } }
-    }
-    if (@($rows | Where-Object { $_.pid -eq $owner }).Count -ne 1) { throw 'Root metrics missing.' }
-    if ($enumerationErrors -gt 0 -or $rows.Count -lt 2) {
-        throw 'CEF process-tree metrics incomplete: expected root plus renderer descendants, with no WMI enumeration error.'
-    }
-    $snapshot = [pscustomobject]@{ phase=$Phase; start_utc=$start.ToString('o');
-        end_utc=[DateTime]::UtcNow.ToString('o'); process_count=$rows.Count; exited_or_unreadable=$exited;
-        private_bytes=[int64](($rows | Measure-Object -Property private_bytes -Sum).Sum);
-        working_set_bytes=[int64](($rows | Measure-Object -Property working_set_bytes -Sum).Sum);
-        processes=$rows.ToArray() }
+    $snapshot = Get-OwnedResourceSnapshot $Browser $ownerStarted $Phase
     $snapshots.Add($snapshot)
     Write-Host "Media snapshot $Phase : $($snapshot.process_count) processes; private=$($snapshot.private_bytes), working_set=$($snapshot.working_set_bytes)"
 }
@@ -218,31 +162,7 @@ function Add-GpuObservation([string]$Phase,$Snapshot) {
         limitation='Presence of CEF GPU process/counters alone does not demonstrate hardware acceleration or video decode. Fixture is PCM, not video.'})
 }
 function Add-CPUInterval([string]$Phase, $Begin, $End) {
-    # Deliberately measure only identities present in both snapshots; never claim
-    # CPU from a process that started or exited between the endpoints.
-    $elapsed = ([DateTime]::Parse($End.end_utc).ToUniversalTime() - [DateTime]::Parse($Begin.end_utc).ToUniversalTime()).TotalSeconds
-    if ($elapsed -le 0) { throw 'Invalid CPU sample interval.' }
-    $byIdentity = @{}
-    foreach ($row in $Begin.processes) { $byIdentity["$($row.pid)/$($row.started_utc)"] = $row }
-    $matched = 0; $cpuTicks = [int64]0; $newCount = 0
-    foreach ($row in $End.processes) {
-        $key = "$($row.pid)/$($row.started_utc)"
-        if (!$byIdentity.ContainsKey($key)) { $newCount++; continue }
-        $delta = [int64]$row.cpu_ticks - [int64]$byIdentity[$key].cpu_ticks
-        if ($delta -lt 0) { throw 'Owned CPU counter regressed.' }
-        $cpuTicks += $delta; $matched++
-    }
-    if ($matched -lt 1) { throw 'No stable test-process CPU identities.' }
-    $cpuSeconds = $cpuTicks / [TimeSpan]::TicksPerSecond
-    $cpuIntervals.Add([pscustomobject]@{
-        phase=$Phase; interval_seconds=[Math]::Round($elapsed,3)
-        matched_processes=$matched; newly_seen_at_end=$newCount
-        missing_at_end=$Begin.process_count-$matched
-        matched_cpu_seconds=[Math]::Round($cpuSeconds,4)
-        one_core_percent=[Math]::Round(100*$cpuSeconds/$elapsed,2)
-        logical_processors=[Environment]::ProcessorCount
-        limitation='Matching PID and creation time only; CPU of transient or unmatched processes excluded. One-core percent may exceed 100.'
-    })
+    $cpuIntervals.Add((Get-OwnedCPUInterval $Phase $Begin $End))
 }
 function Capture-Optional([string]$Phase, [string]$Url) {
     # Capture only the explicitly owned HWND in disposable CI, never desktop or

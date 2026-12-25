@@ -349,23 +349,25 @@ impl State {
             self.chrome_background(layout);
             return;
         }
-        let rows: Vec<_> = self
-            .panel_rows
-            .borrow()
-            .iter()
-            .map(|r| r.controls.clone())
-            .collect();
         let line = s(32);
-        let heights: Vec<_> = rows
-            .iter()
-            .map(|r| {
-                if r.len() > 1 {
+        // Snapshot handles before native placement (which can re-enter Win32),
+        // in one contiguous buffer instead of allocating a Vec for every row.
+        let (handles, ends, heights) = {
+            let rows = self.panel_rows.borrow();
+            let mut handles = Vec::with_capacity(rows.iter().map(|r| r.controls.len()).sum());
+            let mut ends = Vec::with_capacity(rows.len());
+            let mut heights = Vec::with_capacity(rows.len());
+            for row in rows.iter() {
+                handles.extend_from_slice(&row.controls);
+                ends.push(handles.len());
+                heights.push(if row.controls.len() > 1 {
                     line * 2 + s(4)
                 } else {
                     line + s(4)
-                }
-            })
-            .collect();
+                });
+            }
+            (handles, ends, heights)
+        };
         let mut y = view.top + self.panel_rows_top();
         let scroll = layout::panel_scroll(&heights, view.bottom - y, self.panel_offset.get());
         self.panel_offset.set(scroll.start);
@@ -376,7 +378,10 @@ impl State {
                 i32::from(scroll.start < scroll.max_start),
             );
         }
-        for (index, controls) in rows.into_iter().enumerate() {
+        let mut start = 0;
+        for (index, end) in ends.into_iter().enumerate() {
+            let controls = &handles[start..end];
+            start = end;
             let visible = panel_on && (scroll.start..scroll.end).contains(&index);
             if let Some(first) = controls.first() {
                 self.place(*first, panel_x, y, panel_w, line, visible);

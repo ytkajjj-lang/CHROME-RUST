@@ -17,7 +17,7 @@ MARKER_URI = "chromerust-marker:ignored"
 FILE_NAME = "never-created-security-marker.txt"
 PAGE_ROUTE = "/security-proof"
 EVENT_ROUTE = "/security-proof-event"
-KINDS = {"ready", "marker", "file", "popup", "verify", "blob"}
+KINDS = {"ready", "marker", "file", "popup", "verify", "blob", "permission"}
 FIELDS = {"page", "kind", "stage", "trusted", "activated"}
 
 
@@ -42,6 +42,7 @@ def proof_page(file_uri):
 <button type="button" id="file">Test nonexistent file</button>
 <button type="button" id="popup">Test inert popup</button>
 <button type="button" id="verify">Verify fixture still open</button>
+<button type="button" id="permission">Test local permission denial</button>
 <button type="button" id="blob">Open neutral opaque document</button>
 <script>
 "use strict";
@@ -54,12 +55,21 @@ function emit(kind, stage, trusted, activated) {
     trusted:String(Number(trusted)), activated:String(Number(activated))});
   fetch("/security-proof-event?" + params, {cache:"no-store", keepalive:true}).catch(()=>{});
 }
-for (const kind of ["marker","file","popup","verify","blob"]) {
-  document.getElementById(kind).addEventListener("click", event => {
+for (const kind of ["marker","file","popup","verify","blob","permission"]) {
+  document.getElementById(kind).addEventListener("click", async event => {
     const trusted = !!event.isTrusted;
     const activated = !!navigator.userActivation.isActive;
     emit(kind, "attempt", trusted, activated);
     if (!trusted || !activated) return;
+    if (kind === "permission") {
+      // A local Notification permission prompt only. Do not send a notification,
+      // access a device/location, or inspect any personal browser data.
+      let denied = false;
+      try { denied = (await Notification.requestPermission()) === "denied"; }
+      catch (ignored) {}
+      emit(kind, denied ? "denied" : "not-denied", trusted, activated);
+      return;
+    }
     try {
       if (kind === "marker") location.assign(marker);
       else if (kind === "file") location.assign(missingFile);
@@ -92,6 +102,9 @@ def parse_event(query):
         return None
     if v["kind"] == "ready":
         if v["stage"] != "ready" or v["trusted"] != "0" or v["activated"] != "0":
+            return None
+    elif v["kind"] == "permission":
+        if v["stage"] not in {"attempt", "denied", "not-denied"} or v["trusted"] != "1" or v["activated"] != "1":
             return None
     elif v["stage"] not in {"attempt", "after"}:
         return None

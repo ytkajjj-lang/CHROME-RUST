@@ -1,7 +1,7 @@
 param(
     [Parameter(Mandatory=$true)][string]$Zip,
     [Parameter(Mandatory=$true)][ValidatePattern('^[0-9a-f]{64}$')][string]$ExpectedSha256,
-    [Parameter(Mandatory=$true)][ValidateSet('0.1.0-beta.2','0.1.0-beta.3','0.1.0-beta.4','0.1.0-beta.5')][string]$Version,
+    [Parameter(Mandatory=$true)][ValidateSet('0.1.0-beta.2','0.1.0-beta.3','0.1.0-beta.4','0.1.0-beta.5','0.1.0-beta.6')][string]$Version,
     [Parameter(Mandatory=$true)][string]$Work,
     [Parameter(Mandatory=$true)][string]$Output,
     [ValidateSet('x64','x86')][string]$Architecture = 'x64'
@@ -87,7 +87,7 @@ $entries = @($manifest.files.PSObject.Properties)
 $critical = @('chrome-rust.exe','chrome-rust.dll','libcef.dll','chrome_elf.dll','icudtl.dat','resources.pak','v8_context_snapshot.bin','LICENSE-CEF.txt','LICENSE-CHROME-RUST.txt','CREDITS.html','locales/en-US.pak','locales/ru.pak')
 if ($Architecture -eq 'x64') { $critical += 'dxcompiler.dll' }
 $brandIcon = $null
-if ($Version -in @('0.1.0-beta.4','0.1.0-beta.5')) {
+if ($Version -in @('0.1.0-beta.4','0.1.0-beta.5','0.1.0-beta.6')) {
     $critical += @('brand.ico', 'LICENSE-CEF-RS-MIT.txt')
     $expectedCount += 2
     $brandIcon = Join-Path (Split-Path -Parent $PSScriptRoot) 'src/window/brand.ico'
@@ -96,7 +96,7 @@ if ($Version -in @('0.1.0-beta.4','0.1.0-beta.5')) {
 if ($manifest.PSObject.Properties['app_version'] -and $manifest.app_version -ne $Version) {
     throw 'Bundle application version does not match the requested installer.'
 }
-if ($Version -in @('0.1.0-beta.4','0.1.0-beta.5') -and $manifest.app_version -ne $Version) {
+if ($Version -in @('0.1.0-beta.4','0.1.0-beta.5','0.1.0-beta.6') -and $manifest.app_version -ne $Version) {
     throw 'Beta.4 bundle must identify its application version.'
 }
 if ($Architecture -eq 'x86' -and 'dxcompiler.dll' -in $entries.Name) { throw 'Unexpected dxcompiler.dll in x86 payload.' }
@@ -116,7 +116,7 @@ foreach ($entry in $entries) {
     }
     if ($relative -match '\.(exe|dll)$') { Assert-PeArchitecture $path }
 }
-if ($Version -in @('0.1.0-beta.4','0.1.0-beta.5') -and
+if ($Version -in @('0.1.0-beta.4','0.1.0-beta.5','0.1.0-beta.6') -and
     (Get-FileHash -LiteralPath (Join-Path $payload 'LICENSE-CEF-RS-MIT.txt') -Algorithm SHA256).Hash -ne
     '968a067d2458015543add393bbde51ef3f330ea122cf7b3380ea62e5a8945aee') {
     throw 'Missing or altered upstream CEF-rs MIT license.'
@@ -165,5 +165,5 @@ $setupName = "$setupBase.exe"
 $setup = Join-Path $outputFull $setupName
 if (!(Test-Path -LiteralPath $setup -PathType Leaf)) { throw 'Expected installer EXE absent.' }
 $digest = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
-[IO.File]::WriteAllText((Join-Path $outputFull $(if ($Version -in @('0.1.0-beta.4','0.1.0-beta.5')) {"SHA256-Setup-$Architecture.txt"} else {'SHA256-Setup.txt'})), "$digest  $setupName`n", [Text.Encoding]::ASCII)
+[IO.File]::WriteAllText((Join-Path $outputFull $(if ($Version -in @('0.1.0-beta.4','0.1.0-beta.5','0.1.0-beta.6')) {"SHA256-Setup-$Architecture.txt"} else {'SHA256-Setup.txt'})), "$digest  $setupName`n", [Text.Encoding]::ASCII)
 Write-Host "Built installer EXE: $setup; SHA256: $digest. Real install/launch/uninstall verification still required."

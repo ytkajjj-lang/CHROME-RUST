@@ -110,6 +110,48 @@ impl View {
         }
         diagnostics::page_security(&browser, &self.commit, expected_url)
     }
+    /// Only an explicit user diagnostic on the exact stable current tab.
+    pub(crate) fn start_media_probe(
+        &self,
+        id: u64,
+        generation: u64,
+        expected_url: &str,
+    ) -> Result<super::MediaProbe, String> {
+        let browser = self.live()?;
+        if browser.identifier() != self.browser_id {
+            return Err("Вкладка уже изменена.".into());
+        }
+        let token = diagnostics::media_document_token(&browser, &self.commit, expected_url).ok_or(
+            "Текущая вкладка ещё меняется; дождитесь стабильного адреса и повторите снимок.",
+        )?;
+        let key = TabKey {
+            id,
+            generation,
+            container: self.container.0 as usize,
+        };
+        super::MediaProbe::start(self.browser.clone(), key, self.browser_id, token)
+    }
+    /// Cheap active-document token check at ordinary UI-pump boundaries.
+    pub(crate) fn media_probe_current(&self, probe: &super::MediaProbe) -> bool {
+        let token = self.commit.try_borrow().ok().and_then(|p| p.media_token());
+        token.is_some_and(|t| probe.matches(self.browser_id, t))
+            && self
+                .live()
+                .is_ok_and(|b| b.identifier() == self.browser_id && b.is_loading() == 0)
+    }
+    /// Check the exact stable main-frame and visible-entry identities again,
+    /// including same-document address changes and full navigations.
+    pub(crate) fn media_probe_confirmed(
+        &self,
+        probe: &super::MediaProbe,
+        expected_url: &str,
+    ) -> bool {
+        self.live()
+            .ok()
+            .filter(|b| b.identifier() == self.browser_id)
+            .and_then(|b| diagnostics::media_document_token(&b, &self.commit, expected_url))
+            .is_some_and(|t| probe.matches(self.browser_id, t))
+    }
     /// Only call in response to an explicit native user action on the active tab.
     /// CEF owns the separate local inspector window (no remote debugging).
     pub fn open_devtools(&self) -> Result<(), String> {

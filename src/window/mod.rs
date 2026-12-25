@@ -7,6 +7,7 @@ use std::{
     collections::BTreeMap,
     ffi::c_void,
     mem, ptr,
+    rc::Rc,
     time::Instant,
 };
 use windows::{
@@ -95,7 +96,7 @@ struct PanelRow {
     key: (u64, u8),
     controls: Vec<Handle>,
     stable_url: Option<String>,
-    cached_caption: Option<String>,
+    download_view: Option<Rc<DownloadView>>,
 }
 struct State {
     hwnd: Cell<Handle>,

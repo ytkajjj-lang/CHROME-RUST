@@ -25,6 +25,62 @@ Assert-Rejected { Get-VideoElapsedMilliseconds '2026-12-25T17:31:32.003493Z' $st
 Assert-Rejected { Get-VideoElapsedMilliseconds '2026-12-25T17:27:32.003493' $start } 'missing timezone'
 Assert-Rejected { Get-VideoElapsedMilliseconds ([DateTime]::SpecifyKind($typedFrame,[DateTimeKind]::Unspecified)) $typedStart } 'ambiguous typed timestamp'
 Write-Host 'PASS fractional ISO, typed DateTime/DateTimeOffset/JSON and rejected invalid elapsed times'
+# Offline synthetic CPU-counter identities; matching exact PID + creation only.
+$begin=[pscustomobject]@{end_utc='2026-12-25T10:00:00.250Z';process_count=2;processes=@([pscustomobject]@{pid=1;started_utc='2026-12-25T09:00:00Z';cpu_ticks=10000000},[pscustomobject]@{pid=2;started_utc='2026-12-25T09:00:00Z';cpu_ticks=20000000})}
+$end=[pscustomobject]@{end_utc='2026-12-25T10:00:02.250Z';process_count=2;processes=@([pscustomobject]@{pid=1;started_utc='2026-12-25T09:00:00Z';cpu_ticks=15000000},[pscustomobject]@{pid=2;started_utc='2026-12-25T09:59:00Z';cpu_ticks=10000000})}
+$cpu=Get-OwnedCPUInterval 'synthetic-counter' $begin $end
+Assert-Equal $cpu.one_core_percent 25 'matched CPU one-core percent'
+Assert-Equal $cpu.matched_processes 1 'reused PID excluded'
+Assert-Equal $cpu.missing_at_end 1 'missing identity'
+Assert-Equal $cpu.newly_seen_at_end 1 'new identity'
+$end.processes[0].cpu_ticks=9999999
+Assert-Rejected { Get-OwnedCPUInterval 'regression' $begin $end } 'regressing owned CPU counter'
+Write-Host 'PASS scoped CPU-counter arithmetic and PID reuse rejection'
+# No native Win32 call is made in this offline schema test.
+if (-not ('ChromeRustQaWin32' -as [type])) { Add-Type -Path (Join-Path $PSScriptRoot 'OwnedWin32.cs') }
+$header=@'
+Аппаратное ускорение: Включено (настройка Chromium)
+Движок: CEF / Chromium 158, архитектура x86_64.
+Настройка не доказывает аппаратное декодирование текущего видео.
+'@
+$footer=@'
+Для проверки физической GPU: Диспетчер задач → Производительность → GPU → Video Decode. Подробности плеера: локальный DevTools (F12) → More tools → Media → Players/Properties и Timeline.
+Ни настройки GPU, ни кодеки, ни данные страницы не изменены.
+'@
+$report=@'
+CEF Media: получено сведений о плеерах текущей вкладки: 1.
+Плеер 1: последнее событие: воспроизведение.
+  Видео: VpxVideoDecoder; аудио: неизвестно.
+  kIsPlatformVideoDecoder: false.
+  Размер: 1920×1080.
+Флаг платформенного декодера и имя получены от Chromium, но не измеряют загрузку физической GPU.
+'@
+$compose={param($body) $header+"`n`n"+$body+"`n`n"+$footer}
+$d=[ChromeRustQaWin32]::ParseVideoDiagnostic((& $compose $report),1920,1080)
+if($d.Status -ne 'OBSERVED' -or $d.Decoder -ne 'VpxVideoDecoder' -or $d.PlatformFlag -ne 'false'){throw 'Known actual decoder label fixture did not parse.'}
+$none=[ChromeRustQaWin32]::ParseVideoDiagnostic((& $compose 'CEF Media: данные текущих плееров не получены. Текущий декодер неизвестен.'),1920,1080)
+if($none.Status -ne 'NOT_PROVEN' -or $none.Decoder -ne 'unknown'){throw 'Unknown decoder was misclassified.'}
+foreach($reason in @('Текущая вкладка ещё меняется; дождитесь стабильного адреса и повторите снимок.','Снимок недоступен для текущего временного адреса.')) {
+    $fallback=[ChromeRustQaWin32]::ParseVideoDiagnostic((& $compose ("CEF Media: $reason Текущий декодер неизвестен.")),1920,1080)
+    if($fallback.Status -ne 'NOT_PROVEN' -or $fallback.Decoder -ne 'unknown'){throw 'Exact current-document fallback was misclassified.'}
+}
+$wrong=[ChromeRustQaWin32]::ParseVideoDiagnostic((& $compose $report),3840,2160)
+if($wrong.Status -ne 'NOT_PROVEN'){throw 'Wrong actual player dimensions misclassified.'}
+Assert-Rejected { [ChromeRustQaWin32]::ParseVideoDiagnostic((& $compose ($report.Replace('VpxVideoDecoder','arbitrary-untrusted'))),1920,1080) } 'unexpected raw decoder value'
+Write-Host 'PASS exact CEF media report schema, unknown and mismatched decoder disambiguation (offline only)'
+# The actual native matrix must not pass when all diagnostics fall back to
+# NOT_PROVEN. Use the already parsed synthetic known/unknown C# report objects.
+$decoderRows=@('vp9-1080p','vp9-2160p','av1-1080p','av1-2160p'|ForEach-Object {[pscustomobject]@{stream=$_;status=$none.Status;player_count=$none.PlayerCount;decoder=$none.Decoder}})
+$gate=Get-VideoDecoderGate $decoderRows
+if($gate.status -ne 'FAIL' -or $gate.observed_count -ne 0 -or $gate.not_proven_count -ne 4){throw 'All fallback decoder observations falsely passed.'}
+$decoderRows[0]=[pscustomobject]@{stream='vp9-1080p';status=$d.Status;player_count=$d.PlayerCount;decoder=$d.Decoder}
+$gate=Get-VideoDecoderGate $decoderRows
+if($gate.status -ne 'PASS' -or $gate.observed_count -ne 1 -or $gate.not_proven_count -ne 3 -or !$gate.vp9_observed){throw 'One actual VP9 result plus three unknowns did not pass correctly.'}
+$decoderRows[0].decoder='unknown'
+Assert-Rejected { Get-VideoDecoderGate $decoderRows } 'OBSERVED status without known decoder'
+$decoderRows[0].decoder=$d.Decoder;$decoderRows[1].stream=$decoderRows[0].stream
+Assert-Rejected { Get-VideoDecoderGate $decoderRows } 'duplicate stream diagnostic'
+Write-Host 'PASS mandatory known-decoder gate rejects all fallback and fabricated/duplicate observations (offline only)'
 if (!$EvidenceDirectory) { return }
 # Optional offline replay of already-downloaded *evidence-only* ZIPs from the
 # exact native run; no binary bundle, browser launch or external network access.

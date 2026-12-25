@@ -268,29 +268,57 @@ impl Tracker {
 #[cfg(test)]
 mod tests;
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, test, feature = "linux-desktop"))]
 mod navigation_commit {
     //! Conservative successful navigation proof. This is intentionally not an
     //! address-bar or title heuristic: failed, aborted, download-only and
     //! same-document events without a successful main-frame load are omitted.
 
+    use std::time::{Duration, Instant};
+
+    /// Observed browser load interval, not DNS, TLS handshake, RTT or throughput.
+    /// A redirect can start a new main-frame observation; the interval begins
+    /// at the last accepted main-frame browse callback.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct NavigationObservation {
+        pub document_token: u64,
+        pub elapsed: Duration,
+    }
+
     #[derive(Default)]
-    pub(crate) struct CommitProof {
+    pub struct CommitProof {
         armed: bool,
         failed: bool,
         candidate: Option<String>,
         confirmed_page: Option<String>,
+        serial: u64,
+        started: Option<Instant>,
+        observation: Option<NavigationObservation>,
+        // Independent, conservative current-tab Media identity. This is not
+        // transport proof: a same-document address event can establish it.
+        media_revision: u64,
+        media_address_seen: bool,
     }
 
     impl CommitProof {
-        pub(crate) fn begin(&mut self, allowed: bool) {
+        pub fn begin(&mut self, allowed: bool) {
+            self.begin_at(allowed, Instant::now());
+        }
+        fn begin_at(&mut self, allowed: bool, now: Instant) {
+            self.serial = self.serial.saturating_add(1);
+            self.media_revision = self.media_revision.saturating_add(1);
+            self.media_address_seen = false;
+            self.started = allowed.then_some(now);
             self.armed = allowed;
             self.failed = !allowed;
             self.candidate = None;
             self.invalidate_page();
         }
 
-        pub(crate) fn fail(&mut self) {
+        pub fn fail(&mut self) {
+            self.media_revision = self.media_revision.saturating_add(1);
+            self.media_address_seen = false;
+            self.started = None;
             self.failed = true;
             self.candidate = None;
             self.invalidate_page();
@@ -298,17 +326,43 @@ mod navigation_commit {
 
         /// An explicit host-initiated transition is pending even before its first
         /// CEF callback. Old in-flight completion cannot re-confirm the same URL.
-        pub(crate) fn reset_for_transition(&mut self) {
-            *self = Self::default();
+        pub fn reset_for_transition(&mut self) {
+            let serial = self.serial.saturating_add(1);
+            let media_revision = self.media_revision.saturating_add(1);
+            *self = Self {
+                serial,
+                media_revision,
+                ..Self::default()
+            };
         }
 
         fn invalidate_page(&mut self) {
             self.confirmed_page = None;
+            self.observation = None;
+        }
+
+        /// The token changes on a same-URL reload as well as a different URL.
+        /// Use only with independent confirmed main-frame/visible-entry proof.
+        pub fn confirmed_observation(&self) -> Option<NavigationObservation> {
+            self.observation
+        }
+
+        /// Separate Media identity for an observed main-frame address, usable
+        /// after pushState/hash without a fresh HTTP load. The caller must also
+        /// verify the exact active browser/frame/visible entry and no loading.
+        /// An address notification (even a duplicate), new navigation or
+        /// failure invalidates an in-flight request. Never use as TLS proof.
+        pub fn media_token(&self) -> Option<u64> {
+            self.media_address_seen.then_some(self.media_revision)
         }
 
         /// A changed address, including same-document transitions, must not inherit
         /// old transport information. Conservatively wait for proof of a new load.
-        pub(crate) fn address_changed(&mut self, url: &str) {
+        pub fn address_changed(&mut self, url: &str) {
+            // Caller supplies the actual CEF main-frame address event, never
+            // text currently typed in the editor. No additional URL is saved.
+            self.media_revision = self.media_revision.saturating_add(1);
+            self.media_address_seen = true;
             if self.confirmed_page.as_deref() != Some(url) {
                 self.invalidate_page();
             }
@@ -316,7 +370,7 @@ mod navigation_commit {
 
         /// Exact match with independent visible-entry and main-frame identities.
         /// The caller checks the live browser, HTTP(S), and current TLS status.
-        pub(crate) fn matches_page(
+        pub fn matches_page(
             &self,
             expected: &str,
             frame_url: &str,
@@ -332,7 +386,7 @@ mod navigation_commit {
         /// The caller checks HTTP(S), valid URL, no credentials, and exact
         /// main frame. Require a content response rather than an intermediate
         /// redirect, download-only, error, or no-content response.
-        pub(crate) fn loaded(&mut self, url: Option<String>, status: i32) {
+        pub fn loaded(&mut self, url: Option<String>, status: i32) {
             self.candidate = if self.armed
                 && !self.failed
                 && (matches!(status, 200..=299) && !matches!(status, 204 | 205) || status == 304)
@@ -345,18 +399,48 @@ mod navigation_commit {
 
         /// OnLoadingStateChange(false) follows frame end/error callbacks. Check the
         /// actual current main-frame URL again and consume the evidence once.
-        pub(crate) fn finish(&mut self, actual_url: Option<&str>, success: bool) -> Option<String> {
+        pub fn finish(&mut self, actual_url: Option<&str>, success: bool) -> Option<String> {
+            self.finish_at(actual_url, success, Instant::now())
+        }
+        fn finish_at(
+            &mut self,
+            actual_url: Option<&str>,
+            success: bool,
+            now: Instant,
+        ) -> Option<String> {
             let candidate = self.candidate.take();
+            let started = self.started.take();
             let had_main_navigation = self.armed || self.failed;
             let proved = self.armed && !self.failed && success;
             self.armed = false;
             self.failed = false;
             let committed = candidate.filter(|url| proved && Some(url.as_str()) == actual_url);
             if had_main_navigation {
+                // Full completion after probe start also invalidates it, even
+                // if loading began and ended between ordinary pump checks.
+                self.media_revision = self.media_revision.saturating_add(1);
+                self.media_address_seen = proved
+                    && actual_url.is_some()
+                    && (committed.is_some() || self.media_address_seen);
                 self.confirmed_page.clone_from(&committed);
-            } else if !success || self.confirmed_page.as_deref() != actual_url {
-                // A subframe-only/duplicate completion cannot create new proof.
-                self.invalidate_page();
+                self.observation = if committed.is_some() {
+                    started.map(|start| NavigationObservation {
+                        document_token: self.serial,
+                        elapsed: now.saturating_duration_since(start),
+                    })
+                } else {
+                    None
+                };
+            } else {
+                if !success || actual_url.is_none() {
+                    self.media_revision = self.media_revision.saturating_add(1);
+                    self.media_address_seen = false;
+                }
+                if !success || self.confirmed_page.as_deref() != actual_url {
+                    // A subframe-only/duplicate completion cannot create new
+                    // transport proof, nor erase an observed SPA Media token.
+                    self.invalidate_page();
+                }
             }
             committed
         }
@@ -368,6 +452,100 @@ mod navigation_commit {
         const URL: &str = "https://example.test/one";
         const OTHER: &str = "https://example.test/two";
 
+        #[test]
+        fn media_identity_accepts_observed_spa_but_never_supplies_transport_proof() {
+            let mut proof = CommitProof::default();
+            assert!(proof.media_token().is_none());
+            proof.begin(true);
+            assert!(proof.media_token().is_none());
+            proof.loaded(Some(URL.into()), 200);
+            proof.finish(Some(URL), true);
+            let initial = proof.media_token().unwrap();
+            assert!(proof.matches_page(URL, URL, URL, false));
+            // pushState/hash updates CEF's actual address, not necessarily a
+            // main-frame load/commit. Media can be requested for that active
+            // tab; TLS still has no new successful navigation proof.
+            proof.address_changed(OTHER);
+            let spa = proof.media_token().unwrap();
+            assert_ne!(initial, spa);
+            assert!(!proof.matches_page(OTHER, OTHER, OTHER, false));
+            assert!(proof.confirmed_observation().is_none());
+            proof.finish(Some(OTHER), true); // duplicate/subframe-only finish
+            assert_eq!(proof.media_token(), Some(spa));
+            // Address change during a probe invalidates it, even before a
+            // future main-frame completion.
+            proof.address_changed(URL);
+            assert_ne!(proof.media_token(), Some(spa));
+            proof.reset_for_transition(); // host reload of exact same URL
+            assert!(proof.media_token().is_none());
+            proof.begin(true);
+            assert!(proof.media_token().is_none());
+            proof.address_changed(URL);
+            let during = proof.media_token().unwrap(); // caller must reject IsLoading
+            proof.loaded(Some(URL.into()), 200);
+            proof.finish(Some(URL), true);
+            assert_ne!(proof.media_token(), Some(during));
+            proof.fail();
+            assert!(proof.media_token().is_none());
+            proof.finish(Some(URL), false);
+            assert!(proof.media_token().is_none());
+            // Same-document browse with an actual main-frame address event
+            // but no new document response is sufficient only for Media.
+            proof.begin(true);
+            proof.address_changed(OTHER);
+            assert!(proof.media_token().is_some());
+            proof.finish(Some(OTHER), true);
+            assert!(proof.media_token().is_some());
+            assert!(!proof.matches_page(OTHER, OTHER, OTHER, false));
+        }
+        #[test]
+        fn observed_interval_and_document_token_only_follow_matching_commits() {
+            let now = Instant::now();
+            let mut proof = CommitProof::default();
+            proof.begin_at(true, now);
+            assert!(proof.confirmed_observation().is_none());
+            // A redirect/main-frame browse restarts the bounded observation.
+            proof.begin_at(true, now + Duration::from_millis(100));
+            proof.loaded(Some(URL.into()), 200);
+            assert_eq!(
+                proof.finish_at(Some(URL), true, now + Duration::from_millis(350)),
+                Some(URL.into())
+            );
+            let first = proof.confirmed_observation().unwrap();
+            assert_eq!(first.elapsed, Duration::from_millis(250));
+            // Duplicate/subframe finish must not create new timing/token.
+            proof.finish_at(Some(URL), true, now + Duration::from_millis(500));
+            assert_eq!(proof.confirmed_observation(), Some(first));
+            // Even the exact same URL reload invalidates the first snapshot.
+            proof.reset_for_transition();
+            assert!(proof.confirmed_observation().is_none());
+            proof.begin_at(true, now + Duration::from_secs(1));
+            proof.loaded(Some(URL.into()), 200);
+            proof.finish_at(Some(URL), true, now + Duration::from_millis(1220));
+            let second = proof.confirmed_observation().unwrap();
+            assert_ne!(second.document_token, first.document_token);
+            assert_eq!(second.elapsed, Duration::from_millis(220));
+            proof.address_changed(OTHER);
+            assert!(proof.confirmed_observation().is_none());
+            // Failed or conflicting main-frame completion cannot confirm timing.
+            proof.begin_at(true, now + Duration::from_secs(2));
+            proof.loaded(Some(URL.into()), 200);
+            proof.fail();
+            assert!(
+                proof
+                    .finish_at(Some(URL), false, now + Duration::from_secs(3))
+                    .is_none()
+            );
+            assert!(proof.confirmed_observation().is_none());
+            proof.begin_at(true, now + Duration::from_secs(4));
+            proof.loaded(Some(URL.into()), 200);
+            assert!(
+                proof
+                    .finish_at(Some(OTHER), true, now + Duration::from_secs(5))
+                    .is_none()
+            );
+            assert!(proof.confirmed_observation().is_none());
+        }
         #[test]
         fn successful_final_load_consumed_only_once() {
             let mut proof = CommitProof::default();
@@ -471,8 +649,8 @@ mod navigation_commit {
         }
     }
 }
-#[cfg(windows)]
-pub(crate) use navigation_commit::CommitProof;
+#[cfg(any(windows, feature = "linux-desktop"))]
+pub use navigation_commit::{CommitProof, NavigationObservation};
 
 // Auxiliary Chrome-style DevTools browsers never participate in the ordinary
 // tab tracker or its model/native-container slots. Retain every exact inspector

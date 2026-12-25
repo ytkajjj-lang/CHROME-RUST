@@ -1,0 +1,120 @@
+{
+  "generator": "ffmpeg version 7.1.6-0+deb13u1 Copyright (c) 2000-2026 the FFmpeg developers",
+  "source": "Original low-complexity dark solid color and moving yellow tile, no audio, no external content; identical motion for each codec at each resolution.",
+  "fps": 30,
+  "duration_seconds": 15,
+  "streams": {
+    "av1-1080p": {
+      "file": "video-matrix-av1-1080p.webm",
+      "bytes": 46495,
+      "sha256": "2cee6ee9687fb7fb9604b1c530e1b2f816a33990fa942922e827dc20c8740651",
+      "ffprobe": {
+        "programs": [],
+        "stream_groups": [],
+        "streams": [
+          {
+            "codec_name": "av1",
+            "codec_type": "video",
+            "width": 1920,
+            "height": 1080,
+            "pix_fmt": "yuv420p",
+            "r_frame_rate": "30/1",
+            "nb_read_frames": "450"
+          }
+        ],
+        "format": {
+          "duration": "15.000000"
+        }
+      },
+      "decoded_frame_md5": [
+        "350f2336a7353337a091c0dcdb6b96ad",
+        "417419f45eb47b4c91c38d22d7f46399",
+        "1ef75d19f5d67fcbb4dff16518c85285"
+      ]
+    },
+    "av1-2160p": {
+      "file": "video-matrix-av1-2160p.webm",
+      "bytes": 32830,
+      "sha256": "f125b083e0509b40a48894be71d6f0b1c69b0f094c7a1237972162815f365365",
+      "ffprobe": {
+        "programs": [],
+        "stream_groups": [],
+        "streams": [
+          {
+            "codec_name": "av1",
+            "codec_type": "video",
+            "width": 3840,
+            "height": 2160,
+            "pix_fmt": "yuv420p",
+            "r_frame_rate": "30/1",
+            "nb_read_frames": "450"
+          }
+        ],
+        "format": {
+          "duration": "15.000000"
+        }
+      },
+      "decoded_frame_md5": [
+        "470d646ab6c6b3002efdaecb4556e7b9",
+        "a26bcbbbd72bd9560bba819b4bc3cee2",
+        "b240592c642c456c80ee8cb54e56c637"
+      ]
+    },
+    "vp9-1080p": {
+      "file": "video-matrix-vp9-1080p.webm",
+      "bytes": 37908,
+      "sha256": "c6bd2e6916dcc29d971ed8334c283f717013c5d44772af8e28c7a3c3d49f55b1",
+      "ffprobe": {
+        "programs": [],
+        "stream_groups": [],
+        "streams": [
+          {
+            "codec_name": "vp9",
+            "codec_type": "video",
+            "width": 1920,
+            "height": 1080,
+            "pix_fmt": "yuv420p",
+            "r_frame_rate": "30/1",
+            "nb_read_frames": "450"
+          }
+        ],
+        "format": {
+          "duration": "15.000000"
+        }
+      },
+      "decoded_frame_md5": [
+        "295d01c62b23568b82e4b413cfd471e5",
+        "d77c8568c614d70e7fe34bae572193af",
+        "e3fe94f40653ab18f5b06389d22d1ed7"
+      ]
+    },
+    "vp9-2160p": {
+      "file": "video-matrix-vp9-2160p.webm",
+      "bytes": 65064,
+      "sha256": "2d554aa58fd8425bcbb2471bb344c79ea6b7cf7bd7b58ad42de7d4fb94256d1f",
+      "ffprobe": {
+        "programs": [],
+        "stream_groups": [],
+        "streams": [
+          {
+            "codec_name": "vp9",
+            "codec_type": "video",
+            "width": 3840,
+            "height": 2160,
+            "pix_fmt": "yuv420p",
+            "r_frame_rate": "30/1",
+            "nb_read_frames": "450"
+          }
+        ],
+        "format": {
+          "duration": "15.000000"
+        }
+      },
+      "decoded_frame_md5": [
+        "7169d08e53f12e1f02372858424104d6",
+        "320a2d111f041688155aa5f30fa64fcb",
+        "298a7eae650be79db714e31fed76001b"
+      ]
+    }
+  }
+}

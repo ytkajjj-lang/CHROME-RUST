@@ -1,9 +1,9 @@
 //! Native CEF handler and app-facing download manager; browser transfers the bytes.
 use super::{
-    boundary::{completed_owned_folder, potentially_executable},
+    boundary::completed_owned_folder,
     model::{
-        Action, CleanupRetry, MaintenanceGate, Pending, Speed, State, can_admit_download,
-        evict_excess,
+        Action, CleanupRetry, MaintenanceGate, Pending, Presentation, Speed, State, ViewState,
+        can_admit_download, evict_excess,
     },
     paths::{clean_empty_reservation, reserve, safe_filename},
     registry::LocalRegistry,
@@ -20,7 +20,7 @@ struct Item {
     cef_id: u32,
     selected: Option<PathBuf>,
     actual: Option<PathBuf>,
-    label: String,
+    presentation: Presentation,
     callback: Option<DownloadItemCallback>,
     state: State,
     received: u64,
@@ -34,79 +34,37 @@ impl Item {
     fn active(&self) -> bool {
         self.state.active() || self.pending.is_some_and(|p| p.action == Action::Resume)
     }
-    fn view(&self) -> DownloadView {
-        let mut detail = format!("{} · {}", self.state.label(), size(self.received));
-        if let Some(total) = self.total {
-            detail.push_str(&format!(" / {}", size(total)));
-        }
-        if self.state == State::Running {
-            detail.push_str(&format!(
-                " · {}/с",
-                size(self.speed.bytes_per_second.max(0.0) as u64)
-            ));
-            if let Some(seconds) = self.speed.eta(self.received, self.total) {
-                detail.push_str(&format!(
-                    " · {:02}:{:02}:{:02}",
-                    seconds / 3600,
-                    seconds / 60 % 60,
-                    seconds % 60
-                ));
-            }
-        }
-        if potentially_executable(OsStr::new(&self.label)) {
-            detail.push_str(" · потенциально исполняемый файл/ярлык: браузер не запускает");
-        }
-        let ready = self.actual.is_some() && self.callback.is_some();
-        let can_resume = ready
-            && self.pending.is_none()
-            && matches!(self.state, State::Paused | State::Interrupted);
-        if let Some(pending) = self.pending {
-            detail.push_str(" · ");
-            detail.push_str(pending.label());
-        } else if self.unconfirmed {
-            detail.push_str(" · команда не подтверждена движком");
-        }
-        if self.state == State::Interrupted && can_resume {
-            detail.push_str(" · можно попробовать продолжить");
-        }
-        DownloadView {
-            id: self.id,
-            label: self.label.clone(),
-            detail,
-            // The existing UI uses this field only to enable the Folder action.
-            // Never hand the UI a potentially executable file. Full filesystem
-            // validation runs at the explicit click rather than every panel tick.
-            path: if self.state == State::Complete && self.selected == self.actual {
-                self.selected
+    fn view(&mut self) -> Shared<DownloadView> {
+        let running = self.state == State::Running;
+        self.presentation.snapshot(ViewState {
+            state: self.state,
+            received: self.received,
+            total: self.total,
+            rate: if running {
+                self.speed.bytes_per_second.max(0.0) as u64
+            } else {
+                0
+            },
+            eta: if running {
+                self.speed.eta(self.received, self.total)
+            } else {
+                None
+            },
+            pending: self.pending.map(|pending| pending.action),
+            unconfirmed: self.unconfirmed,
+            callback_present: self.callback.is_some(),
+            actual_present: self.actual.is_some(),
+            // Same eligibility as the old nonempty parent-path string, without
+            // passing any path to chrome or doing path-string allocations.
+            folder_available: self.state == State::Complete
+                && self.selected == self.actual
+                && self
+                    .selected
                     .as_deref()
                     .and_then(std::path::Path::parent)
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_default()
-            } else {
-                String::new()
-            },
-            active: self.active(),
-            can_pause: ready && self.pending.is_none() && self.state == State::Running,
-            can_resume,
-            can_cancel: self.callback.is_some()
-                && self.state.active()
-                && !self.pending.is_some_and(|p| p.action == Action::Cancel),
-        }
+                    .is_some_and(|parent| !parent.as_os_str().is_empty()),
+        })
     }
-}
-
-fn size(bytes: u64) -> String {
-    if bytes < 1024 {
-        return format!("{bytes} Б");
-    }
-    let units = ["КиБ", "МиБ", "ГиБ", "ТиБ"];
-    let mut value = bytes as f64 / 1024.0;
-    let mut i = 0;
-    while value >= 1024.0 && i < units.len() - 1 {
-        i += 1;
-        value /= 1024.0;
-    }
-    format!("{value:.1} {}", units[i])
 }
 
 struct Inner {
@@ -207,20 +165,20 @@ impl DownloadManager {
         }
     }
     /// Force a full snapshot on panel open or explicitly requested inspection.
-    pub fn poll(&self) -> Vec<DownloadView> {
+    pub fn poll(&self) -> Vec<Shared<DownloadView>> {
         self.maintain();
         let mut inner = self.0.borrow_mut();
         let _ = inner.gate.take_view_changed();
-        inner.items.iter().rev().map(Item::view).collect()
+        inner.items.iter_mut().rev().map(Item::view).collect()
     }
     /// Incremental panel tick: an unchanged settled history costs no row work.
-    pub fn poll_changed(&self) -> Option<Vec<DownloadView>> {
+    pub fn poll_changed(&self) -> Option<Vec<Shared<DownloadView>>> {
         self.maintain();
         let mut inner = self.0.borrow_mut();
         if !inner.gate.take_view_changed() {
             return None;
         }
-        Some(inner.items.iter().rev().map(Item::view).collect())
+        Some(inner.items.iter_mut().rev().map(Item::view).collect())
     }
     pub fn has_active(&self) -> bool {
         self.0.borrow().items.iter().any(Item::active)

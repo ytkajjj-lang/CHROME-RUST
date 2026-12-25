@@ -135,7 +135,7 @@ def package(cache, app_dll, output, archive=None, arch="x64"):
     repo = Path(__file__).resolve().parents[1]
     app_version = tomllib.loads((repo / "Cargo.toml").read_text(encoding="utf-8-sig"))["package"]["version"]
     brand = repo / "src/window/brand.ico"
-    brand_info = validate_brand_icon(brand) if brand.exists() or app_version in {"0.1.0-beta.4", "0.1.0-beta.5"} else None
+    brand_info = validate_brand_icon(brand) if brand.exists() or app_version in {"0.1.0-beta.4", "0.1.0-beta.5", "0.1.0-beta.6"} else None
     cache, app_dll, output = Path(cache).resolve(), Path(app_dll).resolve(), Path(output).resolve()
     if output.exists():
         raise ValueError(f"Output already exists; refusing overwrite: {output}")
@@ -165,7 +165,7 @@ def package(cache, app_dll, output, archive=None, arch="x64"):
         # Both x64 registry cef-rs and the i686 source subset use upstream's
         # dual-licensed bindings. Choose MIT and preserve the original notice.
         cef_rs_license = repo / "vendor/cef-i686/LICENSE-MIT"
-        if app_version in {"0.1.0-beta.4", "0.1.0-beta.5"} or cef_rs_license.exists():
+        if app_version in {"0.1.0-beta.4", "0.1.0-beta.5", "0.1.0-beta.6"} or cef_rs_license.exists():
             expected_license = "968a067d2458015543add393bbde51ef3f330ea122cf7b3380ea62e5a8945aee"
             if not cef_rs_license.is_file() or digest_file(cef_rs_license) != expected_license:
                 raise ValueError("Missing or altered upstream CEF-rs MIT license")

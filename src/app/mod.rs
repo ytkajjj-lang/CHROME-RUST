@@ -17,8 +17,8 @@ use std::fs::{File, OpenOptions};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
-use std::thread::{self, JoinHandle};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::HiDpi::{
@@ -38,8 +38,9 @@ mod preferences;
 mod profile;
 mod runtime;
 
+use crate::profile_writer::{Change, Writer};
 use preferences::{UpdateController, ask, show_error};
-use profile::{Config, Writer, lock_profile};
+use profile::{Config, lock_profile};
 pub use runtime::RunWinMain;
 
 type AppResult<T> = Result<T, Box<dyn Error>>;
@@ -64,6 +65,7 @@ struct App {
     panel: Panel,
     fullscreen: bool,
     updates: UpdateController,
+    media_probe: Option<(Key, crate::cef_browser::MediaProbe)>,
     privacy: Option<(
         Receiver<crate::cef_browser::PrivacyCompletion>,
         Instant,
@@ -86,7 +88,7 @@ impl App {
             &model.prefs.ad_block_exceptions,
         );
         let downloads = DownloadManager::new(config.download_dir);
-        let writer = Writer::new(config.profile.clone());
+        let writer = Writer::new(config.profile.clone())?;
         let mut app = Self {
             window,
             commands,
@@ -105,6 +107,7 @@ impl App {
             panel: Panel::None,
             fullscreen: false,
             updates: UpdateController::default(),
+            media_probe: None,
             privacy: None,
         };
         app.window.set_theme(app.model.prefs.theme)?;

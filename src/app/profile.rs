@@ -66,89 +66,64 @@ pub(super) fn lock_profile(profile: &Path) -> AppResult<File> {
         .map_err(|e| format!("Профиль недоступен или уже открыт в другом экземпляре: {e}"))?)
 }
 
-struct WriteRequest {
-    model: Model,
-    reply: Option<SyncSender<Result<(), String>>>,
-}
+impl App {
+    /// Apply to live state only after this explicit request gets a FIFO slot.
+    /// No receipt for submitted work may clear dirty changes made afterwards.
+    pub(super) fn change_profile(&mut self, change: Change) {
+        if let Err(e) = self.writer.change(&mut self.model, change) {
+            self.status(e);
+            return;
+        }
+        self.dirty = false;
+        self.last_save = Instant::now();
+        if change.history() {
+            self.history_since = Instant::now();
+            self.refresh_history();
+        } else {
+            self.refresh_settings();
+        }
+        self.status("Изменение применено в этом окне. Сохранение на диске ещё не подтверждено.");
+    }
 
-pub(super) struct Writer {
-    sender: Option<SyncSender<WriteRequest>>,
-    pub(super) reports: Receiver<Result<(), String>>,
-    join: Option<JoinHandle<()>>,
-}
-impl Writer {
-    pub(super) fn new(profile: PathBuf) -> Self {
-        let (sender, receiver) = mpsc::sync_channel::<WriteRequest>(1);
-        let (tx, reports) = mpsc::channel();
-        let join = thread::spawn(move || {
-            while let Ok(request) = receiver.recv() {
-                let result = request.model.save(&profile).map_err(|e| e.to_string());
-                if let Some(reply) = request.reply {
-                    let _ = reply.send(result);
-                } else {
-                    let _ = tx.send(result);
+    pub(super) fn tick_profile(&mut self) {
+        while let Some(done) = self.writer.poll() {
+            match done.result {
+                Ok(()) => {
+                    for change in done.changes.into_iter().flatten() {
+                        if !change.history() {
+                            self.refresh_settings();
+                        }
+                        self.status(match change {
+                            Change::Recording(true) => "Локальная история включена.",
+                            Change::Recording(false) => "Локальная история отключена и очищена.",
+                            Change::ClearHistory => "Локальная история очищена.",
+                            Change::StartupCheck(true) => {
+                                "Автопроверка при следующем запуске включена."
+                            }
+                            Change::StartupCheck(false) => "Автопроверка выключена.",
+                        });
+                    }
+                }
+                Err(e) => {
+                    self.dirty = true;
+                    self.status(&format!(
+                        "Не удалось сохранить профиль: {e}. Изменения на диске не подтверждены."
+                    ));
                 }
             }
-        });
-        Self {
-            sender: Some(sender),
-            reports,
-            join: Some(join),
         }
-    }
-    pub(super) fn offer(&self, m: &Model) -> bool {
-        self.sender.as_ref().is_some_and(|s| {
-            match s.try_send(WriteRequest {
-                model: m.clone(),
-                reply: None,
-            }) {
-                Ok(()) => true,
-                Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => false,
+        if self.dirty && self.last_save.elapsed() >= Duration::from_secs(2) {
+            match self.writer.offer(&self.model) {
+                Ok(true) => {
+                    self.dirty = false;
+                    self.last_save = Instant::now();
+                }
+                Ok(false) => {} // busy: no clone, no wait, no lost dirty state
+                Err(e) => {
+                    self.last_save = Instant::now();
+                    self.status(e);
+                }
             }
-        })
-    }
-    /// Privacy commands must be ordered after any previously queued snapshot.
-    /// Acknowledge only after the actual durable profile write completed. This is
-    /// used only for explicit history enable/clear/disable, not the normal tick.
-    pub(super) fn commit(&self, model: &Model) -> Result<(), String> {
-        let sender = self.sender.as_ref().ok_or("Хранилище закрыто")?;
-        let (reply, result) = mpsc::sync_channel(1);
-        sender
-            .send(WriteRequest {
-                model: model.clone(),
-                reply: Some(reply),
-            })
-            .map_err(|_| "Хранилище недоступно".to_string())?;
-        result
-            .recv()
-            .map_err(|_| "Хранилище недоступно".to_string())?
-    }
-
-    pub(super) fn finish(&mut self, model: &Model) {
-        if let Some(sender) = self.sender.take() {
-            let _ = sender.send(WriteRequest {
-                model: model.clone(),
-                reply: None,
-            });
         }
-        if let Some(thread) = self.join.take() {
-            let _ = thread.join();
-        }
-    }
-}
-
-impl App {
-    // Ordered explicit privacy/preferences barrier. Old async reports cannot
-    // override success of the newest committed state; retry dirty on failure.
-    pub(super) fn save_now(&mut self) -> Result<(), String> {
-        let result = self.writer.commit(&self.model);
-        if result.is_ok() {
-            while self.writer.reports.try_recv().is_ok() {}
-            self.dirty = false;
-            self.last_save = Instant::now();
-        } else {
-            self.dirty = true;
-        }
-        result
     }
 }
