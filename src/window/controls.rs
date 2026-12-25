@@ -212,12 +212,7 @@ impl Window {
         self.state.address_dirty.set(false);
     }
     pub fn set_status(&self, value: &str) {
-        let now = Instant::now();
-        let next = feedback::deadline(value, now);
-        if feedback::replace(self.state.action_until.get(), next, now) {
-            self.state.status_base.replace(value.to_owned());
-            self.state.action_until.set(next);
-        }
+        self.state.status.borrow_mut().set(value, Instant::now());
         self.state.render_status();
     }
 }

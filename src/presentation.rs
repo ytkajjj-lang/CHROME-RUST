@@ -970,43 +970,99 @@ pub(crate) mod brand {
 
 #[cfg(any(windows, test))]
 pub(crate) mod feedback {
-    //! Only meaningful action/error messages can show transient native chrome.
+    //! A visible action/warning and a deferred idle status share one lifetime.
     //! Ordinary idle/loading and passive hover never create a permanent bar.
     use std::time::{Duration, Instant};
-    pub(crate) const ACTION_HOLD: Duration = Duration::from_secs(5);
-    pub(crate) fn deadline(message: &str, now: Instant) -> Option<Instant> {
-        let text = message.trim();
-        (!text.is_empty() && !matches!(text, "Готово" | "Готово." | "Загрузка…" | "Загрузка..."))
-            .then_some(now + ACTION_HOLD)
+    const ACTION_HOLD: Duration = Duration::from_secs(5);
+
+    pub(crate) struct Status {
+        message: String,
+        until: Option<Instant>,
+        deferred_idle: Option<String>,
     }
-    pub(crate) fn visible(until: Option<Instant>, now: Instant) -> bool {
-        until.is_some_and(|end| now < end)
+    impl Default for Status {
+        fn default() -> Self {
+            Self {
+                message: "Готово".into(),
+                until: None,
+                deferred_idle: None,
+            }
+        }
     }
-    /// Idle navigation reports must not erase a still-visible action or warning.
-    pub(crate) fn replace(current: Option<Instant>, next: Option<Instant>, now: Instant) -> bool {
-        next.is_some() || !visible(current, now)
+    impl Status {
+        pub(crate) fn message(&self) -> &str {
+            &self.message
+        }
+        pub(crate) fn visible(&self, now: Instant) -> bool {
+            self.until.is_some_and(|end| now < end)
+        }
+        pub(crate) fn set(&mut self, message: &str, now: Instant) {
+            let text = message.trim();
+            let idle = text.is_empty()
+                || matches!(text, "Готово" | "Готово." | "Загрузка…" | "Загрузка...");
+            if idle && self.visible(now) {
+                // A navigation can finish while a privacy/action warning is
+                // visible. Keep that warning for its full hold, then expose
+                // the latest genuine navigation status rather than stale text.
+                self.deferred_idle = Some(message.into());
+            } else {
+                self.message = message.into();
+                self.until = (!idle).then_some(now + ACTION_HOLD);
+                self.deferred_idle = None;
+            }
+        }
+        pub(crate) fn expire(&mut self, now: Instant) -> bool {
+            if !self.until.is_some_and(|end| now >= end) {
+                return false;
+            }
+            self.until = None;
+            if let Some(idle) = self.deferred_idle.take() {
+                self.message = idle;
+            }
+            true
+        }
     }
     #[cfg(test)]
     mod tests {
         use super::*;
         #[test]
-        fn navigation_idle_does_not_replace_active_warning() {
+        fn completed_navigation_cannot_hide_active_warning_but_updates_after_hold() {
             let now = Instant::now();
-            let warning = deadline("Нужен адрес HTTPS", now);
+            let mut s = Status::default();
+            s.set("Cookie удалены и сохранены.", now);
             let later = now + Duration::from_secs(2);
-            assert!(!replace(warning, deadline("Готово.", later), later));
-            assert!(!replace(warning, deadline("Загрузка…", later), later));
-            assert!(replace(warning, deadline("Ошибка перехода", later), later));
-            assert!(replace(warning, None, now + ACTION_HOLD));
-            assert!(replace(None, None, now));
+            s.set("Загрузка…", later);
+            s.set("Готово.", later + Duration::from_millis(100));
+            assert_eq!(s.message(), "Cookie удалены и сохранены.");
+            assert!(s.visible(later));
+            assert!(!s.expire(now + ACTION_HOLD - Duration::from_millis(1)));
+            assert!(s.expire(now + ACTION_HOLD));
+            assert!(!s.visible(now + ACTION_HOLD));
+            assert_eq!(s.message(), "Готово.");
+            assert!(!s.expire(now + ACTION_HOLD));
+        }
+        #[test]
+        fn newer_meaningful_action_supersedes_stale_deferred_idle() {
+            let now = Instant::now();
+            let mut s = Status::default();
+            s.set("Закладка добавлена.", now);
+            s.set("Готово.", now + Duration::from_secs(1));
+            s.set("Ошибка перехода", now + Duration::from_secs(2));
+            assert!(!s.expire(now + ACTION_HOLD));
+            assert_eq!(s.message(), "Ошибка перехода");
+            assert!(s.expire(now + ACTION_HOLD + Duration::from_secs(2)));
+            assert_eq!(s.message(), "Ошибка перехода");
+            assert!(!s.visible(now + ACTION_HOLD + Duration::from_secs(2)));
         }
         #[test]
         fn feedback_appears_only_for_meaningful_actions_and_expires() {
             let now = Instant::now();
             for idle in ["", "Готово", "Готово.", " Загрузка… ", "Загрузка..."]
             {
-                assert_eq!(deadline(idle, now), None);
-                assert!(!visible(deadline(idle, now), now));
+                let mut s = Status::default();
+                s.set(idle, now);
+                assert_eq!(s.message(), idle);
+                assert!(!s.visible(now));
             }
             for action in [
                 "Ошибка перехода",
@@ -1014,11 +1070,14 @@ pub(crate) mod feedback {
                 "Загрузка завершена",
                 "Нужен адрес HTTPS",
             ] {
-                let until = deadline(action, now);
-                assert_eq!(until, Some(now + ACTION_HOLD));
-                assert!(visible(until, now));
-                assert!(visible(until, now + ACTION_HOLD - Duration::from_millis(1)));
-                assert!(!visible(until, now + ACTION_HOLD));
+                let mut s = Status::default();
+                s.set(action, now);
+                assert_eq!(s.message(), action);
+                assert!(s.visible(now));
+                assert!(s.visible(now + ACTION_HOLD - Duration::from_millis(1)));
+                assert!(!s.visible(now + ACTION_HOLD));
+                assert!(s.expire(now + ACTION_HOLD));
+                assert_eq!(s.message(), action);
             }
         }
     }

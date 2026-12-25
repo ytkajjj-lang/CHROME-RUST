@@ -114,7 +114,7 @@ impl State {
         // The owned STATIC keeps the latest genuine action result/idle text
         // for accessibility and fixture QA even when its visual toast expires.
         // Hover never replaces this message or generates a visible toast.
-        let text = self.status_base.borrow().clone();
+        let text = self.status.borrow().message().to_owned();
         if get_text(h) != text {
             set_text(h, &text);
         }
@@ -126,7 +126,7 @@ impl State {
             return;
         }
         let visible = !self.full.get()
-            && feedback::visible(self.action_until.get(), Instant::now())
+            && self.status.borrow().visible(Instant::now())
             && unsafe { IsIconic(self.hwnd.get()) } == 0;
         if !visible {
             self.place_box(h, Default::default(), false);
@@ -154,12 +154,8 @@ impl State {
         }
     }
     pub(super) fn expire_status_hint(&self) {
-        if self
-            .action_until
-            .get()
-            .is_some_and(|until| Instant::now() >= until)
-        {
-            self.action_until.set(None);
+        let expired = self.status.borrow_mut().expire(Instant::now());
+        if expired {
             self.render_status();
         }
     }
