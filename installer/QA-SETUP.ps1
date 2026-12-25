@@ -161,9 +161,11 @@ function Drive-Installer($Tracking) {
                 if (!$startedInstall -and @(Buttons $w 'Install').Count -eq 1) {
                     if (!$seenDestination) { throw 'Requested isolated destination never appeared in wizard; refusing Install.' }
                     Click-Owned $w 'Install'; $startedInstall=$true; $lastActionFingerprint=$fp; $count++
-                } elseif (!$startedInstall -and @(Buttons $w 'Next >').Count -eq 1) {
-                    # No license-acceptance or arbitrary control activation. Next on known wizard only.
-                    Click-Owned $w 'Next >'; $lastActionFingerprint=$fp; $count++
+                } elseif (!$startedInstall -and (@(Buttons $w 'Next').Count + @(Buttons $w 'Next >').Count) -eq 1) {
+                    # Inno modern wizard reports &Next; classic reports &Next >.
+                    # Accept only one exact visible enabled Next button on the owned wizard.
+                    $next = @(Buttons $w 'Next') + @(Buttons $w 'Next >')
+                    Click-Owned $w (Text-Normal $next[0].Text); $lastActionFingerprint=$fp; $count++
                 } elseif ($startedInstall -and !$finished -and @(Buttons $w 'Finish').Count -eq 1) {
                     if (!(Test-Path -LiteralPath $browserExe -PathType Leaf)) { throw 'Wizard Finish shown without installed executable.' }
                     if (@($w.Controls | Where-Object { $_.Text -match '^(Launch|Run) Chrome-Rust' }).Count -gt 0) {

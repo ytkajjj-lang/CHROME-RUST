@@ -16,6 +16,9 @@ concurrency:
 
 jobs:
   compile:
+    # Explicit rebuild remains available. The tested QA retry uses the exact
+    # already compiled immutable candidate; installer source/payload unchanged.
+    if: github.event_name == 'workflow_dispatch'
     name: Build candidate Setup on preinstalled Inno runner
     runs-on: windows-2022
     timeout-minutes: 15
@@ -46,7 +49,11 @@ jobs:
   setup:
     name: Interactive wizard QA on the proven native Windows runner
     needs: compile
+    if: always() && (needs.compile.result == 'success' || needs.compile.result == 'skipped')
     runs-on: windows-latest
+    permissions:
+      contents: read
+      actions: read
     timeout-minutes: 15
     outputs:
       artifact_id: ${{ steps.setup_artifact.outputs.artifact-id }}
@@ -58,8 +65,19 @@ jobs:
         with:
           python-version: '3.12'
       - uses: actions/download-artifact@v4
+        if: needs.compile.result == 'success'
         with:
           artifact-ids: ${{ needs.compile.outputs.artifact_id }}
+          merge-multiple: true
+          path: dist/setup
+      - name: Reuse the exact successfully compiled beta.2 candidate for QA retry
+        if: needs.compile.result == 'skipped'
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: 51807586253
+          artifact-ids: '17856931997'
           merge-multiple: true
           path: dist/setup
       - name: Verify candidate hash, install using real wizard, launch and uninstall
@@ -68,7 +86,7 @@ jobs:
           $name='Chrome-Rust-CEF-0.1.0-beta.2-Setup-x64.exe'
           $exe=Join-Path $PWD "dist/setup/$name"
           $line=(Get-Content -LiteralPath 'dist/setup/SHA256-Setup.txt' -Raw).Trim()
-          if ($line -notmatch ('^([a-f0-9]{64})  ' + [regex]::Escape($name) + '$') -or (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $Matches[1]) { throw 'Candidate checksum mismatch' }
+          if ($line -notmatch ('^([a-f0-9]{64})  ' + [regex]::Escape($name) + '$') -or $Matches[1] -ne '8e58a7bca3289eb00ec785279529c673663169fbaa1cc2bc9f01dcc0927bb38a' -or (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $Matches[1]) { throw 'Candidate checksum mismatch' }
           .\installer\QA-SETUP.ps1 -Installer $exe -SmokeScript .\qa\smoke-windows.ps1 -AppName Chrome-Rust -ShortcutRelativePath 'Chrome-Rust beta.2.lnk' -TimeoutSeconds 180
       - name: Upload the tested Setup EXE
         id: setup_artifact
