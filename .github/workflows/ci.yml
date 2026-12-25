@@ -44,7 +44,7 @@ jobs:
         run: cargo test --all-targets
 
   build:
-    name: Сборка Release EXE
+    name: Сборка проверочного EXE каркаса
     needs: quality
     runs-on: windows-latest
     outputs:
@@ -69,7 +69,7 @@ jobs:
         run: |
           $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
           if ([string]::IsNullOrWhiteSpace($version)) { throw "Cargo version not found" }
-          $artifactName = "Chrome-Rust-$version-windows-x64"
+          $artifactName = "Chrome-Rust-Scaffold-$version-windows-x64"
           $dist = "dist/$artifactName"
           New-Item -ItemType Directory -Force $dist | Out-Null
           Copy-Item target/release/chrome-rust.exe "$dist/chrome-rust.exe"
@@ -121,7 +121,7 @@ jobs:
         run: |
           tag="${GITHUB_REF_NAME#v}"
           awk -v ver="$tag" '
-            $0 ~ "^## \\[" ver "\\]" { printing=1; next }
+            index($0, "## [" ver "]") == 1 { printing=1; next }
             printing && /^## \[/ { exit }
             printing { print }
           ' CHANGELOG.md > release-notes.md
@@ -130,7 +130,18 @@ jobs:
           fi
           cat release-notes.md
 
+      - name: Публикация предварительного выпуска исходного кода
+        if: contains(needs.build.outputs.version, '-')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Chrome-Rust ${{ github.ref_name }} (каркас)
+          body_path: release-notes.md
+          draft: false
+          prerelease: true
+          make_latest: false
+
       - name: Публикация GitHub Release
+        if: "!contains(needs.build.outputs.version, '-')"
         uses: softprops/action-gh-release@v2
         with:
           name: Chrome-Rust ${{ github.ref_name }}
