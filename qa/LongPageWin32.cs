@@ -14,6 +14,19 @@ public static class ChromeRustQaLongPage {
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr h);
+    // GWL_STYLE is a 32-bit DWORD in both the x86 and x64 window ABIs.
+    [DllImport("user32.dll",EntryPoint="GetWindowLongW",ExactSpelling=true)]
+    static extern uint GetWindowLongStyle(IntPtr h,int index);
+    [StructLayout(LayoutKind.Sequential)] struct GuiThreadInfo {
+        public uint Size,Flags;
+        public IntPtr Active,Focus,Capture,MenuOwner,MoveSize,Caret;
+        public Rect CaretRect;
+    }
+    [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint threadId,ref GuiThreadInfo info);
+    [DllImport("user32.dll",EntryPoint="PostMessageW",ExactSpelling=true)]
+    static extern bool PostMessage(IntPtr h,uint msg,UIntPtr w,IntPtr l);
+    [DllImport("user32.dll")] static extern IntPtr GetSystemMenu(IntPtr h,bool revert);
+    [DllImport("user32.dll")] static extern uint GetMenuState(IntPtr menu,uint command,uint flags);
     [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr h);
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h,ref Point point);
     [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr h);
@@ -79,7 +92,11 @@ public static class ChromeRustQaLongPage {
     }
     public static bool Zoomed(IntPtr root,uint owner){Host(root,owner);return IsZoomed(root);}
     public sealed class CaptionMeasure {
-        public int[] Outer,Client,Work;
+        public int[] Outer,Client,Work,Monitor;
+        public uint Style;
+        public string StyleHex { get { return "0x"+Style.ToString("X8"); } }
+        public int[] ButtonTopFromClientPx;
+        public int TopFramePx { get { return Client[1]-Outer[1]; } }
         public bool Maximized;
         public uint Dpi;
         public bool WorkAreaMatches { get {
@@ -100,8 +117,69 @@ public static class ChromeRustQaLongPage {
             var info=new MonitorInfo();info.Size=(uint)Marshal.SizeOf(typeof(MonitorInfo));
             if(!GetMonitorInfo(MonitorFromWindow(root,2),ref info))throw new InvalidOperationException("Monitor work area unavailable");
             uint dpi=GetDpiForWindow(root);if(dpi==0)throw new InvalidOperationException("Caption DPI unavailable");
-            return new CaptionMeasure{Outer=Edges(WindowRect(root)),Client=Edges(ClientScreen(root)),Work=Edges(info.Work),Maximized=IsZoomed(root),Dpi=dpi};
+            return new CaptionMeasure{Outer=Edges(WindowRect(root)),Client=Edges(ClientScreen(root)),Work=Edges(info.Work),Monitor=Edges(info.Monitor),Style=GetWindowLongStyle(root,-16),Maximized=IsZoomed(root),Dpi=dpi};
         }finally{SetThreadDpiAwarenessContext(old);}
+    }
+    static void CheckCaptionStyle(uint style,bool full){
+        const uint overlappedWindow=0x00cf0000,popup=0x80000000;
+        // The normal host retains WS_CAPTION | WS_THICKFRAME | WS_SYSMENU |
+        // WS_MINIMIZEBOX | WS_MAXIMIZEBOX for shell commands. Geometry (not
+        // masking WS_CAPTION) proves that no space was left for a stock bar.
+        if(full ? ((style&popup)==0 || (style&overlappedWindow)!=0) :
+            ((style&popup)!=0 || (style&overlappedWindow)!=overlappedWindow))
+            throw new InvalidOperationException("Incorrect "+(full?"fullscreen":"overlapped")+" style: 0x"+style.ToString("X8"));
+    }
+    static void CheckWindowTop(CaptionMeasure m){
+        // Both rectangles are measured on one PMv2 thread in physical pixels.
+        // No DIP rounding tolerance here: even a one-pixel NC top can allow
+        // DWM to paint the native titlebar in a restored Windows 10 window.
+        if(m.Maximized ? !m.WorkAreaMatches : m.TopFramePx!=0)
+            throw new InvalidOperationException("Incorrect actual client origin: outer="+String.Join(",",m.Outer)+" client="+String.Join(",",m.Client)+" work="+String.Join(",",m.Work)+" at "+m.Dpi+" DPI");
+    }
+    public static CaptionMeasure AssertCaptionFrame(IntPtr root,uint owner,bool full){
+        var old=DpiContext();try{
+            var m=MeasureCaption(root,owner);
+            CheckCaptionStyle(m.Style,full);
+            if(full){
+                for(int i=0;i<4;i++) if(m.Client[i]!=m.Monitor[i]||m.Outer[i]!=m.Monitor[i])
+                    throw new InvalidOperationException("F11 must fill the actual monitor, not just its work area or a smaller client");
+            }else{
+                CheckWindowTop(m);
+                int topInset=(int)((4*m.Dpi+48)/96); // the custom caption controls start 4 DIP from the client top
+                m.ButtonTopFromClientPx=new int[3];
+                for(int id=7;id<=9;id++){
+                    Rect button=CaptionButtonRect(root,owner,id);
+                    int inset=button.Top-m.Client[1];
+                    if(inset<0 || Math.Abs(inset-topInset)>1 || button.Left<m.Client[0] || button.Right>m.Client[2] || button.Bottom>m.Client[3])
+                        throw new InvalidOperationException("Custom caption button "+id+" not in the first client row: inset="+inset+", expected="+topInset+" at "+m.Dpi+" DPI");
+                    m.ButtonTopFromClientPx[id-7]=inset;
+                }
+            }
+            return m;
+        }finally{SetThreadDpiAwarenessContext(old);}
+    }
+    public static void OpenSystemMenu(IntPtr root,uint owner){
+        Host(root,owner);
+        IntPtr menu=GetSystemMenu(root,false);
+        if(menu==IntPtr.Zero) throw new InvalidOperationException("No system menu on owned host");
+        // By-command reads, including the three real browser menu commands.
+        foreach(uint command in new uint[]{0xf010,0xf020,0xf030,0xf060,0xf120,0x1f00,0x1f10,0x1f20})
+            if(GetMenuState(menu,command,0)==UInt32.MaxValue)
+                throw new InvalidOperationException("Missing native menu command 0x"+command.ToString("X4"));
+        // Enter the real OS menu loop as for Alt+Space, but send only to this
+        // fixture HWND. Post instead of blocking inside the modal menu loop.
+        if(!PostMessage(root,0x112,(UIntPtr)0xf100,new IntPtr(0x20)))
+            throw new InvalidOperationException("SC_KEYMENU could not be posted to owned browser");
+    }
+    public static bool SystemMenuActive(IntPtr root,uint owner){
+        Host(root,owner);uint pid;uint tid=GetWindowThreadProcessId(root,out pid);
+        var info=new GuiThreadInfo();info.Size=(uint)Marshal.SizeOf(typeof(GuiThreadInfo));
+        if(tid==0 || owner!=pid || !GetGUIThreadInfo(tid,ref info))
+            throw new InvalidOperationException("Owned GUI thread menu state unavailable");
+        return (info.Flags&8)!=0 && info.MenuOwner==root; // GUI_SYSTEMMENUMODE
+    }
+    public static void CancelSystemMenu(IntPtr root,uint owner){
+        Host(root,owner);Send(root,0x1f,0,IntPtr.Zero); // WM_CANCELMODE, not a global Escape
     }
     static bool Contains(Rect r,int x,int y){return x>=r.Left&&x<r.Right&&y>=r.Top&&y<r.Bottom;}
     static Rect CaptionButtonRect(IntPtr root,uint owner,int id){
@@ -158,18 +236,18 @@ public static class ChromeRustQaLongPage {
                 }
             }
             if(tabCount<1)throw new InvalidOperationException("No actual tab button in caption strip");
-            // Retained native resize frame: probe only measured nonclient strips,
-            // not an assumed DWM invisible border or a random interior pixel.
-            if(client.Left<=outer.Left||client.Top<=outer.Top||client.Right>=outer.Right||client.Bottom>=outer.Bottom)
-                throw new InvalidOperationException("Normal client lacks a retained native resize frame: outer="+String.Join(",",Edges(outer))+" client="+String.Join(",",Edges(client)));
-            int topFrame=client.Top-outer.Top,bottomFrame=outer.Bottom-client.Bottom;
-            if(Math.Abs(topFrame-bottomFrame)>2)
-                throw new InvalidOperationException("Former separate caption still occupies nonclient height: top="+topFrame+" bottom="+bottomFrame);
-            hits["top_frame_px"]=topFrame;hits["bottom_frame_px"]=bottomFrame;
-            int cx=client.Left+client.W/2,cy=client.Top+client.H/2;
+            // The left/right/bottom resize frame remains nonclient. The
+            // restored top edge is client-owned physically; never accept an
+            // inset there as the old symmetric-insets test did.
+            if(client.Left<=outer.Left||client.Top!=outer.Top||client.Right>=outer.Right||client.Bottom>=outer.Bottom)
+                throw new InvalidOperationException("Incorrect restored frame geometry: outer="+String.Join(",",Edges(outer))+" client="+String.Join(",",Edges(client)));
+            hits["top_frame_px"]=client.Top-outer.Top;hits["bottom_frame_px"]=outer.Bottom-client.Bottom;
+            int cx=client.Left+client.W/2,cy=client.Top+client.H/2,topY=client.Top+1;
             hits["left_edge"]=ProbeHit(root,owner,outer.Left+(client.Left-outer.Left-1)/2,cy,10,"left resize edge");
             hits["right_edge"]=ProbeHit(root,owner,client.Right+(outer.Right-client.Right-1)/2,cy,11,"right resize edge");
-            hits["top_edge"]=ProbeHit(root,owner,cx,outer.Top+(client.Top-outer.Top-1)/2,12,"top resize edge");
+            hits["top_edge"]=ProbeHit(root,owner,cx,topY,12,"client top resize edge");
+            hits["top_left"]=ProbeHit(root,owner,client.Left+1,topY,13,"client top-left resize corner");
+            hits["top_right"]=ProbeHit(root,owner,client.Right-2,topY,14,"client top-right resize corner");
             hits["bottom_edge"]=ProbeHit(root,owner,cx,client.Bottom+(outer.Bottom-client.Bottom-1)/2,15,"bottom resize edge");
             return hits;
         }finally{SetThreadDpiAwarenessContext(old);}

@@ -98,7 +98,7 @@ function Complete-Check([System.Diagnostics.Process]$Process,[IntPtr]$Window,[ui
     Write-Host "Settings $Kind check outcome: $state (real metadata and checksum verified; no installer downloaded)"
     return $state
 }
-function Capture-View([System.Diagnostics.Process]$Process,[IntPtr]$Window,[uint32]$PidValue,[string]$Name,[bool]$Panel) {
+function Capture-View([System.Diagnostics.Process]$Process,[IntPtr]$Window,[uint32]$PidValue,[string]$Name,[bool]$Panel,[switch]$ComposedCaption) {
     if ([ChromeRustQaWin32]::SettingsPanelOpen($Window,$PidValue) -ne $Panel -or
         [ChromeRustQaWin32]::Address($Window,$PidValue) -ne ($base+'/one')) { throw 'Incorrect owned fixture screenshot state.' }
     $winPS=Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
@@ -107,7 +107,9 @@ function Capture-View([System.Diagnostics.Process]$Process,[IntPtr]$Window,[uint
     try {
         $started=$Process.StartTime.ToUniversalTime().ToString('o')
         Start-Sleep -Milliseconds 250
-        $capture=Start-Process -FilePath $winPS -ArgumentList @('-NoProfile','-NonInteractive','-STA','-File',('"' + $helper + '"'),'-RootHandle',([string]$Window.ToInt64()),'-OwnerPid',([string]$PidValue),'-StartedUtc',$started,'-OutputPath',('"' + $output + '"')) -PassThru
+        $captureArgs=@('-NoProfile','-NonInteractive','-STA','-File',('"' + $helper + '"'),'-RootHandle',([string]$Window.ToInt64()),'-OwnerPid',([string]$PidValue),'-StartedUtc',$started,'-OutputPath',('"' + $output + '"'))
+        if($ComposedCaption){$captureArgs+= '-ComposedCaption'}
+        $capture=Start-Process -FilePath $winPS -ArgumentList $captureArgs -PassThru -WindowStyle Hidden
         try {
             $ok=$capture.WaitForExit(15000)
             if (!$ok) { Stop-Process -Id $capture.Id -Force -ErrorAction SilentlyContinue }
@@ -115,6 +117,13 @@ function Capture-View([System.Diagnostics.Process]$Process,[IntPtr]$Window,[uint
         } finally { $capture.Dispose() }
     } catch { }
     return 'UNAVAILABLE'
+}
+function Capture-CaptionEvidence([string]$Name) {
+    $printed=Capture-View $Browser $root $owner ("native-window-caption-"+$Name+".png") $false
+    $composed=Capture-View $Browser $root $owner ("native-window-caption-"+$Name+"-composed.png") $false -ComposedCaption
+    # Evidence is optional: the strict HWND geometry gate still runs even
+    # if hosted sessions prevent PrintWindow or composed desktop access.
+    return @{print_window=$printed;composed_caption=$composed;composed_band_dip=80;composed_side_inset_dip=16;visual_review='MANUAL'}
 }
 function Capture-Wide([System.Diagnostics.Process]$Process,[IntPtr]$Window,[uint32]$PidValue,[string]$Name,[bool]$Panel) {
     $original=[ChromeRustQaLongPage]::CaptureBounds($Window,$PidValue)
@@ -161,22 +170,51 @@ function Same-Edges([int[]]$A,[int[]]$B) {
 try {
     $step='native caption controls, actual drag gap and retained resize frame'
     Wait-Until $Browser 'initial real caption buttons' { [ChromeRustQaWin32]::CaptionMatches($root,$owner,$false) }
-    $normal=[ChromeRustQaLongPage]::MeasureCaption($root,$owner)
+    Pass-Step 'initial caption visual evidence status (not a visual pass)' (Capture-CaptionEvidence 'start')
+    $normal=[ChromeRustQaLongPage]::AssertCaptionFrame($root,$owner,$false)
     if($normal.Maximized){throw 'Fresh fixture should have a normal restored window.'}
     $hits=[ChromeRustQaLongPage]::CaptionHits($root,$owner)
     Pass-Step $step @{normal=$normal;hits=$hits;limitation='Direct owned WM_NCHITTEST results, not physical drag/Snap gesture.'}
+
+    $step='native window system menu opens and dismisses on owned GUI thread'
+    if([ChromeRustQaLongPage]::SystemMenuActive($root,$owner)){throw 'Unexpected active system menu before test.'}
+    [ChromeRustQaLongPage]::OpenSystemMenu($root,$owner)
+    try {
+        Wait-Until $Browser 'actual owned Windows system menu loop' { [ChromeRustQaLongPage]::SystemMenuActive($root,$owner) }
+    } finally { [ChromeRustQaLongPage]::CancelSystemMenu($root,$owner) }
+    Wait-Until $Browser 'owned native menu dismissed' { ![ChromeRustQaLongPage]::SystemMenuActive($root,$owner) }
+    Pass-Step $step @{window_menu_commands_verified=$true;owned_system_menu_open_then_closed=$true;physical_alt_space='NOT_PROVEN'}
+
+    $step='single caption after actual restored-window resize'
+    $originalBounds=[ChromeRustQaLongPage]::CaptureBounds($root,$owner)
+    try {
+        # Scale the new test bounds using the actual window DPI. Resize only the
+        # owned fixture HWND, without changing the display resolution or DPI.
+        $delta=[int][Math]::Ceiling(48*$normal.Dpi/96.0)
+        $minWidth=[int][Math]::Ceiling(420*$normal.Dpi/96.0)
+        $width=if($originalBounds[2]-$delta -ge $minWidth){$originalBounds[2]-$delta}else{$originalBounds[2]+$delta}
+        $wanted=[int[]]@($originalBounds[0],$originalBounds[1],$width,$originalBounds[3])
+        [ChromeRustQaLongPage]::SetCaptureBounds($root,$owner,$wanted)
+        $actual=[ChromeRustQaLongPage]::CaptureBounds($root,$owner)
+        if(($actual -join ',') -ne ($wanted -join ',') -or $actual[2] -eq $originalBounds[2]){throw 'No actual requested change to the owned window width.'}
+        $resized=[ChromeRustQaLongPage]::AssertCaptionFrame($root,$owner,$false)
+        $resizedHits=[ChromeRustQaLongPage]::CaptionHits($root,$owner)
+    } finally { [ChromeRustQaLongPage]::SetCaptureBounds($root,$owner,$originalBounds) }
+    $afterResize=[ChromeRustQaLongPage]::AssertCaptionFrame($root,$owner,$false)
+    if(!(Same-Edges $afterResize.Outer $normal.Outer) -or !(Same-Edges $afterResize.Client $normal.Client)){throw 'Resize did not restore original frame geometry.'}
+    Pass-Step $step @{resized=$resized;resize_hits=$resizedHits;restored=$afterResize}
 
     $step='native caption maximize and restore'
     [ChromeRustQaWin32]::ClickCaption($root,$owner,8,$false)
     Wait-Until $Browser 'maximized OS state, work-area client and real restore label' {
         [ChromeRustQaLongPage]::Zoomed($root,$owner) -and [ChromeRustQaWin32]::CaptionMatches($root,$owner,$true) -and [ChromeRustQaLongPage]::MeasureCaption($root,$owner).WorkAreaMatches
     }
-    $maximized=[ChromeRustQaLongPage]::MeasureCaption($root,$owner)
+    $maximized=[ChromeRustQaLongPage]::AssertCaptionFrame($root,$owner,$false)
     [ChromeRustQaWin32]::ClickCaption($root,$owner,8,$true)
     Wait-Until $Browser 'normal restored caption and actual original client bounds' {
         ![ChromeRustQaLongPage]::Zoomed($root,$owner) -and [ChromeRustQaWin32]::CaptionMatches($root,$owner,$false) -and (Same-Edges ([ChromeRustQaLongPage]::MeasureCaption($root,$owner).Client) $normal.Client)
     }
-    $restored=[ChromeRustQaLongPage]::MeasureCaption($root,$owner)
+    $restored=[ChromeRustQaLongPage]::AssertCaptionFrame($root,$owner,$false)
     if(!(Same-Edges $restored.Outer $normal.Outer)){throw 'Caption restore did not restore actual prior outer bounds.'}
     Pass-Step $step @{maximized=$maximized;restored=$restored;native_work_area_verified=$true;edge_tolerance_px=2;physical_snap='NOT_PROVEN'}
 
@@ -187,7 +225,7 @@ try {
     Wait-Until $Browser 'owned normal restore and caption visible' {
         ![ChromeRustQaLongPage]::Minimized($root,$owner) -and ![ChromeRustQaLongPage]::Zoomed($root,$owner) -and [ChromeRustQaWin32]::CaptionMatches($root,$owner,$false) -and (Same-Edges ([ChromeRustQaLongPage]::MeasureCaption($root,$owner).Client) $normal.Client)
     }
-    Pass-Step $step @{minimized_observed=$true;restored=[ChromeRustQaLongPage]::MeasureCaption($root,$owner)}
+    Pass-Step $step @{minimized_observed=$true;restored=[ChromeRustQaLongPage]::AssertCaptionFrame($root,$owner,$false)}
 
     $step='F11 native caption hidden and restored'
     [ChromeRustQaLongPage]::F11($root,$owner)
@@ -195,12 +233,42 @@ try {
         if(![ChromeRustQaWin32]::CaptionVisibility($root,$owner,$false) -or [ChromeRustQaLongPage]::AddressVisible($root,$owner)){return $false}
         try{$pane=[ChromeRustQaLongPage]::Pane($root,$owner);return ($pane[1] -eq $pane[3] -and $pane[2] -eq $pane[4])}catch{return $false}
     }
+    $fullscreen=[ChromeRustQaLongPage]::AssertCaptionFrame($root,$owner,$true)
     [ChromeRustQaLongPage]::F11($root,$owner)
     Wait-Until $Browser 'normal caption and original address visible again' {
         [ChromeRustQaWin32]::CaptionMatches($root,$owner,$false) -and [ChromeRustQaLongPage]::AddressVisible($root,$owner) -and (Same-Edges ([ChromeRustQaLongPage]::MeasureCaption($root,$owner).Client) $normal.Client)
     }
     if([ChromeRustQaWin32]::Address($root,$owner) -ne ($base+'/one')){throw 'Caption/F11 changed local fixture address.'}
-    Pass-Step $step @{caption_hidden=$true;restored=$true}
+    Pass-Step 'F11 restored caption visual evidence status (not a visual pass)' (Capture-CaptionEvidence 'f11')
+    $afterF11=[ChromeRustQaLongPage]::AssertCaptionFrame($root,$owner,$false)
+    if($afterF11.Style -ne $normal.Style -or !(Same-Edges $afterF11.Outer $normal.Outer)){throw 'F11 exit did not restore the original style and outer frame.'}
+    Pass-Step $step @{caption_hidden=$true;fullscreen=$fullscreen;restored=$afterF11}
+
+    $step='F11 native fullscreen round trip from maximized window'
+    [ChromeRustQaWin32]::ClickCaption($root,$owner,8,$false)
+    Wait-Until $Browser 'maximized restored-caption state before F11' {
+        [ChromeRustQaLongPage]::Zoomed($root,$owner) -and [ChromeRustQaWin32]::CaptionMatches($root,$owner,$true) -and [ChromeRustQaLongPage]::MeasureCaption($root,$owner).WorkAreaMatches
+    }
+    $beforeMaxF11=[ChromeRustQaLongPage]::AssertCaptionFrame($root,$owner,$false)
+    [ChromeRustQaLongPage]::F11($root,$owner)
+    Wait-Until $Browser 'maximized-to-F11 caption hidden and native CEF viewport fills client' {
+        if(![ChromeRustQaWin32]::CaptionVisibility($root,$owner,$false) -or [ChromeRustQaLongPage]::AddressVisible($root,$owner)){return $false}
+        try{$pane=[ChromeRustQaLongPage]::Pane($root,$owner);return ($pane[1] -eq $pane[3] -and $pane[2] -eq $pane[4])}catch{return $false}
+    }
+    $fullFromMax=[ChromeRustQaLongPage]::AssertCaptionFrame($root,$owner,$true)
+    [ChromeRustQaLongPage]::F11($root,$owner)
+    Wait-Until $Browser 'F11 exit restored maximized state and native address' {
+        [ChromeRustQaLongPage]::Zoomed($root,$owner) -and [ChromeRustQaWin32]::CaptionMatches($root,$owner,$true) -and [ChromeRustQaLongPage]::AddressVisible($root,$owner) -and [ChromeRustQaLongPage]::MeasureCaption($root,$owner).WorkAreaMatches
+    }
+    $afterMaxF11=[ChromeRustQaLongPage]::AssertCaptionFrame($root,$owner,$false)
+    if($afterMaxF11.Style -ne $beforeMaxF11.Style -or !(Same-Edges $afterMaxF11.Client $beforeMaxF11.Client) -or !(Same-Edges $afterMaxF11.Outer $beforeMaxF11.Outer)){throw 'F11 exit did not restore the maximized style and exact prior geometry.'}
+    [ChromeRustQaWin32]::ClickCaption($root,$owner,8,$true)
+    Wait-Until $Browser 'normal style and placement after maximized F11 round trip' {
+        ![ChromeRustQaLongPage]::Zoomed($root,$owner) -and [ChromeRustQaWin32]::CaptionMatches($root,$owner,$false) -and (Same-Edges ([ChromeRustQaLongPage]::MeasureCaption($root,$owner).Client) $normal.Client)
+    }
+    $afterMaxRestore=[ChromeRustQaLongPage]::AssertCaptionFrame($root,$owner,$false)
+    if($afterMaxRestore.Style -ne $normal.Style -or !(Same-Edges $afterMaxRestore.Outer $normal.Outer) -or [ChromeRustQaWin32]::Address($root,$owner) -ne ($base+'/one')){throw 'Wrong normal placement or fixture after maximized F11 round trip.'}
+    Pass-Step $step @{maximized_before=$beforeMaxF11;fullscreen=$fullFromMax;maximized_restored=$afterMaxF11;normal_restored=$afterMaxRestore}
 
     $step='clean toolbar, idle status hidden and no reserved viewport footer'
     [ChromeRustQaWin32]::AssertCleanToolbar($root,$owner)

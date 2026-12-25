@@ -173,32 +173,52 @@ pub(super) unsafe extern "system" fn window_proc(
         match msg {
             WM_CREATE => 0,
             WM_NCCALCSIZE if l != 0 && !state.full.get() && IsIconic(hwnd) == 0 => {
-                // RECT is the first member for both NCCALCSIZE forms. Let the
-                // OS calculate the genuine thick frame and maximize work area,
-                // then reclaim only the former title caption in that rectangle.
+                // RECT is the first member for both NCCALCSIZE forms. In a
+                // restored window the top edge must be entirely client-owned:
+                // retaining even a narrow nonclient top can resurrect the
+                // stock caption. Keep the system style (menu, snap, resize)
+                // and calculate only the remaining border from native DPI metrics.
                 let proposed = *(l as *const RECT);
-                DefWindowProcW(hwnd, msg, w, l);
-                let client = &mut *(l as *mut RECT);
-                let border = (proposed.bottom - client.bottom).max(0);
-                let work_top = if IsZoomed(hwnd) != 0 {
+                if IsZoomed(hwnd) == 0 {
+                    let dpi = match GetDpiForWindow(hwnd) {
+                        0 => state.dpi.get(),
+                        actual => actual,
+                    };
+                    let padding = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi).max(0);
+                    let client = layout::restored_client_area(
+                        layout::BoxPx {
+                            x: proposed.left,
+                            y: proposed.top,
+                            w: proposed.right.saturating_sub(proposed.left),
+                            h: proposed.bottom.saturating_sub(proposed.top),
+                        },
+                        GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi).saturating_add(padding),
+                        GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi).saturating_add(padding),
+                    );
+                    *(l as *mut RECT) = RECT {
+                        left: client.x,
+                        top: client.y,
+                        right: client.x.saturating_add(client.w),
+                        bottom: client.y.saturating_add(client.h),
+                    };
+                } else {
+                    // A maximized window's native outer frame may extend
+                    // beyond the work area. Respect that geometry/taskbar.
+                    DefWindowProcW(hwnd, msg, w, l);
+                    let client = &mut *(l as *mut RECT);
+                    let border = (proposed.bottom - client.bottom).max(0);
                     let mut info = MonitorInfo {
                         size: mem::size_of::<MonitorInfo>() as u32,
                         monitor: RECT::default(),
                         work: RECT::default(),
                         flags: 0,
                     };
-                    if GetMonitorInfoW(MonitorFromRect(&proposed, 2), &mut info) != 0 {
-                        Some(info.work.top)
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                };
-                client.top =
-                    layout::reclaimed_caption_top(proposed.top, client.top, border, work_top);
-                // Discard any native valid-rectangle flags: new client origin
-                // requires repaint rather than a stale caption pixel copy.
+                    let work_top = (GetMonitorInfoW(MonitorFromRect(&proposed, 2), &mut info) != 0)
+                        .then_some(info.work.top);
+                    client.top =
+                        layout::maximized_caption_top(proposed.top, client.top, border, work_top);
+                }
+                // Repaint, not a stale native caption pixel copy.
                 0
             }
             WM_NCHITTEST if !state.full.get() => {
@@ -210,6 +230,17 @@ pub(super) unsafe extern "system" fn window_proc(
                 let client = rect(hwnd);
                 let converted = ScreenToClient(hwnd, &mut p) != 0;
                 if converted && p.x >= 0 && p.y >= 0 && p.x < client.right && p.y < client.bottom {
+                    if IsZoomed(hwnd) == 0
+                        && let Some(edge) = layout::top_resize_edge(
+                            client.right,
+                            client.bottom,
+                            state.dpi.get(),
+                            p.x,
+                            p.y,
+                        )
+                    {
+                        return resize_hit(edge);
+                    }
                     // Win32 can re-enter during a native tab relayout. Never
                     // turn an unavailable interactive geometry into a drag.
                     let Ok(tabs) = state.tabs.try_borrow() else {
@@ -259,17 +290,7 @@ pub(super) unsafe extern "system" fn window_proc(
                             state.scale(12),
                         )
                     {
-                        use layout::ResizeEdge::*;
-                        match edge {
-                            Left => 10,
-                            Right => 11,
-                            Top => 12,
-                            TopLeft => 13,
-                            TopRight => 14,
-                            Bottom => 15,
-                            BottomLeft => 16,
-                            BottomRight => 17,
-                        }
+                        resize_hit(edge)
                     } else {
                         native
                     }
@@ -328,7 +349,7 @@ pub(super) unsafe extern "system" fn window_proc(
                         r.top,
                         r.right - r.left,
                         r.bottom - r.top,
-                        SWP_NOZORDER | SWP_NOACTIVATE,
+                        SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE,
                     );
                 }
                 state.relayout();
@@ -464,5 +485,19 @@ pub(super) unsafe extern "system" fn window_proc(
             }
             _ => DefWindowProcW(hwnd, msg, w, l),
         }
+    }
+}
+
+fn resize_hit(edge: layout::ResizeEdge) -> isize {
+    use layout::ResizeEdge::*;
+    match edge {
+        Left => 10,
+        Right => 11,
+        Top => 12,
+        TopLeft => 13,
+        TopRight => 14,
+        Bottom => 15,
+        BottomLeft => 16,
+        BottomRight => 17,
     }
 }

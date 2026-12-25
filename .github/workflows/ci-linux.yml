@@ -72,11 +72,11 @@ jobs:
           if-no-files-found: warn
       - name: Archive preview only after true runtime smoke
         run: |
-          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/Chrome-Rust-CEF-0.1.0-beta.6-linux-x64-preview.tar.gz" Chrome-Rust-Linux
-          (cd "$RUNNER_TEMP" && sha256sum Chrome-Rust-CEF-0.1.0-beta.6-linux-x64-preview.tar.gz > SHA256SUMS-linux-x64.txt)
+          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/Chrome-Rust-CEF-0.1.0-beta.7-linux-x64-preview.tar.gz" Chrome-Rust-Linux
+          (cd "$RUNNER_TEMP" && sha256sum Chrome-Rust-CEF-0.1.0-beta.7-linux-x64-preview.tar.gz > SHA256SUMS-linux-x64.txt)
       - uses: actions/upload-artifact@v4
         with:
-          name: Chrome-Rust-CEF-0.1.0-beta.6-linux-x64-preview
+          name: Chrome-Rust-CEF-0.1.0-beta.7-linux-x64-preview
           path: |
-            ${{ runner.temp }}/Chrome-Rust-CEF-0.1.0-beta.6-linux-x64-preview.tar.gz
+            ${{ runner.temp }}/Chrome-Rust-CEF-0.1.0-beta.7-linux-x64-preview.tar.gz
             ${{ runner.temp }}/SHA256SUMS-linux-x64.txt

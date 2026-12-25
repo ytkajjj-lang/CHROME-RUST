@@ -26,6 +26,9 @@ pub(super) const WM_NCCALCSIZE: u32 = 0x83;
 pub(super) const WM_NCHITTEST: u32 = 0x84;
 pub(super) const HTCLIENT: isize = 1;
 pub(super) const HTCAPTION: isize = 2;
+pub(super) const SM_CXSIZEFRAME: i32 = 32;
+pub(super) const SM_CYSIZEFRAME: i32 = 33;
+pub(super) const SM_CXPADDEDBORDER: i32 = 92;
 pub(super) const SC_MINIMIZE: usize = 0xf020;
 pub(super) const SC_MAXIMIZE: usize = 0xf030;
 pub(super) const SC_CLOSE: usize = 0xf060;
@@ -234,6 +237,7 @@ unsafe extern "system" {
     pub(super) fn SetTimer(hwnd: Handle, id: usize, ms: u32, cb: Handle) -> usize;
     pub(super) fn KillTimer(hwnd: Handle, id: usize) -> i32;
     pub(super) fn GetDpiForWindow(hwnd: Handle) -> u32;
+    pub(super) fn GetSystemMetricsForDpi(index: i32, dpi: u32) -> i32;
     pub(super) fn GetWindowPlacement(hwnd: Handle, placement: *mut Placement) -> i32;
     pub(super) fn SetWindowPlacement(hwnd: Handle, placement: *const Placement) -> i32;
     pub(super) fn SetWindowPos(

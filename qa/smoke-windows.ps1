@@ -55,7 +55,7 @@ function Read-PeMachine([string]$Path) {
 }
 
 $entries = @($bundleManifest.files.PSObject.Properties)
-if ($bundleManifest.app_version -in @('0.1.0-beta.4','0.1.0-beta.5','0.1.0-beta.6')) {
+if ($bundleManifest.app_version -in @('0.1.0-beta.4','0.1.0-beta.5','0.1.0-beta.6','0.1.0-beta.7')) {
     $required += @('brand.ico','LICENSE-CEF-RS-MIT.txt')
     $expectedCount = if ($Architecture -eq 'x86') {238} else {239}
     if ($entries.Count -ne $expectedCount) { throw 'Unexpected versioned runtime, brand icon and CEF-rs MIT license file count.' }

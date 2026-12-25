@@ -111,6 +111,7 @@ jobs:
             $signature = Get-AuthenticodeSignature -FilePath (Join-Path $unpacked $image)
             Write-Host "$image Authenticode: $($signature.Status)"
           }
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence 'caption-os.json') -Encoding utf8
           $env:TEMP = $evidence
           $env:TMP = $evidence
           foreach ($script in @('qa/smoke-windows.ps1','qa/extended-controls.ps1','qa/download-controls.ps1','qa/session-restart.ps1','qa/media-controls.ps1','qa/InvokeMediaPlay.ps1','qa/CaptureOwnedWindow.ps1','qa/history-controls.ps1','qa/settings-controls.ps1','qa/video-probe.ps1','qa/security-controls.ps1','qa/InvokeSecurityMarker.ps1','qa/InspectOfflineHome.ps1','qa/InvokeLongFixture.ps1','qa/long-page-controls.ps1','qa/privacy-controls.ps1','qa/video-timing.ps1','qa/run-native-phases.ps1')) {
@@ -178,6 +179,8 @@ jobs:
           name: cef-smoke-evidence-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/cef-smoke-evidence/native-phase-summary.json
+            ${{ runner.temp }}/cef-smoke-evidence/caption-os.json
+            ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/native-window-caption-*.png
             ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/manifest.json
             ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/requests.jsonl
             ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/extended-controls.json
@@ -211,8 +214,91 @@ jobs:
             ${{ runner.temp }}/cef-beta5-baseline/evidence/ChromeRust-QA-Video-*/video-probe.json
           if-no-files-found: ignore
 
+  caption_compat:
+    name: Caption regression on Windows Server 2022 (x64)
+    needs: build
+    runs-on: windows-2022
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          merge-multiple: true
+          path: caption-input
+      - name: Exact packaged CEF, restored caption and lifecycle on older hosted Windows
+        shell: pwsh
+        env:
+          ARTIFACT: ${{ needs.build.outputs.artifact_name }}
+        run: |
+          $line=(Get-Content -LiteralPath 'caption-input/SHA256SUMS-x64.txt' -Raw).Trim()
+          $zip="caption-input/$env:ARTIFACT.zip"
+          if ($line -notmatch ('^([a-f0-9]{64})  ' + [regex]::Escape("$env:ARTIFACT.zip") + '$') -or (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $Matches[1]) { throw 'Caption compatibility ZIP checksum mismatch' }
+          $bundle=Join-Path $env:RUNNER_TEMP 'caption-compat-bundle'
+          $evidence=Join-Path $env:RUNNER_TEMP 'cef-smoke-evidence'
+          Expand-Archive -LiteralPath $zip -DestinationPath $bundle
+          New-Item -ItemType Directory -Path $evidence | Out-Null
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence 'caption-os.json') -Encoding utf8
+          $env:TEMP=$evidence; $env:TMP=$evidence
+          .\qa\smoke-windows.ps1 -Exe "$bundle/chrome-rust.exe" -StartupSeconds 120 -Architecture x64 -Settings
+      - name: Negative regression check against immutable public beta.6 (diagnostic)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          # Same older hosted OS and current geometry oracle; exact prior public
+          # package. A different failure is not proof of the reported bug.
+          $originalTemp=$env:RUNNER_TEMP; $oldTemp=$env:TEMP; $oldTmp=$env:TMP
+          $baseline=Join-Path $originalTemp 'cef-caption-beta6-baseline'
+          New-Item -ItemType Directory -Path $baseline | Out-Null
+          $zip=Join-Path $baseline 'beta6.zip'
+          $expected='08c925949733e761fcddfd19be448c0c60cde3ba6918323ad32dd91337ae8beb'
+          $report=[ordered]@{result='NOT_RUN';release='v0.1.0-beta.6';expected_zip_sha256=$expected;limitation='Same hosted older Windows Server, not a physical Windows 10/11 client.'}
+          try {
+            Invoke-WebRequest -Uri 'https://github.com/ytkajjj-lang/CHROME-RUST/releases/download/v0.1.0-beta.6/Chrome-Rust-CEF-0.1.0-beta.6-windows-x64.zip' -OutFile $zip -TimeoutSec 300
+            if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected) { throw 'Baseline public ZIP hash mismatch' }
+            $bundle=Join-Path $baseline 'bundle'; Expand-Archive -LiteralPath $zip -DestinationPath $bundle
+            $ev=Join-Path $baseline 'cef-smoke-evidence'; New-Item -ItemType Directory -Path $ev | Out-Null
+            $env:RUNNER_TEMP=$baseline; $env:TEMP=$ev; $env:TMP=$ev
+            try {
+              .\qa\smoke-windows.ps1 -Exe "$bundle/chrome-rust.exe" -StartupSeconds 120 -Architecture x64 -Settings
+              $report.result='NOT_REPRODUCED'
+            } catch {
+              $report.error=$_.Exception.Message
+              $settings=@(Get-ChildItem -LiteralPath $ev -Recurse -File -Filter 'settings-controls.json')
+              $expectedFailure=$false
+              if ($settings.Count -eq 1) {
+                $qa=Get-Content -LiteralPath $settings[0].FullName -Raw | ConvertFrom-Json
+                $expectedFailure=@($qa.steps | Where-Object { $_.result -eq 'FAIL' -and $_.error -like '*Incorrect actual client origin*' }).Count -eq 1
+              }
+              $report.result=if ($expectedFailure) {'REJECTED_OLD_TOP_MARGIN'} else {'OTHER_FAILURE'}
+            }
+          } catch { $report.result='UNAVAILABLE'; $report.error=$_.Exception.Message }
+          finally {
+            $env:RUNNER_TEMP=$originalTemp; $env:TEMP=$oldTemp; $env:TMP=$oldTmp
+            $report | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $baseline 'baseline.json') -Encoding utf8
+          }
+      - name: Upload isolated caption compatibility evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: caption-compat-x64-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/cef-smoke-evidence/caption-os.json
+            ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/settings-controls.json
+            ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/native-window-caption-*.png
+            ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/native-window-browser*.png
+            ${{ runner.temp }}/cef-caption-beta6-baseline/baseline.json
+            ${{ runner.temp }}/cef-caption-beta6-baseline/cef-smoke-evidence/ChromeRust-QA-*/settings-controls.json
+            ${{ runner.temp }}/cef-caption-beta6-baseline/cef-smoke-evidence/ChromeRust-QA-*/native-window-caption-*.png
+          if-no-files-found: ignore
+
   installer_compile:
-    name: Build candidate Setup from tested beta.6 native ZIP
+    name: Build candidate Setup from tested beta.7 native ZIP
     needs: build
     runs-on: windows-2022
     timeout-minutes: 15
@@ -233,7 +319,7 @@ jobs:
           ARTIFACT: ${{ needs.build.outputs.artifact_name }}
           VERSION: ${{ needs.build.outputs.version }}
         run: |
-          if ($env:VERSION -ne '0.1.0-beta.6' -or $env:ARTIFACT -ne "Chrome-Rust-CEF-$env:VERSION-windows-x64") { throw 'Unexpected artifact version' }
+          if ($env:VERSION -ne '0.1.0-beta.7' -or $env:ARTIFACT -ne "Chrome-Rust-CEF-$env:VERSION-windows-x64") { throw 'Unexpected artifact version' }
           $line = (Get-Content -LiteralPath portable-input/SHA256SUMS-x64.txt -Raw).Trim()
           if ($line -notmatch ('^([a-f0-9]{64})  ' + [regex]::Escape("$env:ARTIFACT.zip") + '$')) { throw 'ZIP checksum sidecar invalid' }
           $hash = $Matches[1]
@@ -242,15 +328,15 @@ jobs:
         id: candidate
         uses: actions/upload-artifact@v4
         with:
-          name: beta6-setup-ci-candidate-not-for-release-${{ github.run_attempt }}
+          name: beta7-setup-ci-candidate-not-for-release-${{ github.run_attempt }}
           path: |
-            dist/setup/Chrome-Rust-CEF-0.1.0-beta.6-Setup-x64.exe
+            dist/setup/Chrome-Rust-CEF-0.1.0-beta.7-Setup-x64.exe
             dist/setup/SHA256-Setup-x64.txt
           if-no-files-found: error
           compression-level: 0
 
   installer:
-    name: Verify genuine interactive beta.6 Setup EXE
+    name: Verify genuine interactive beta.7 Setup EXE
     needs: installer_compile
     runs-on: windows-latest
     timeout-minutes: 15
@@ -271,18 +357,18 @@ jobs:
       - name: Verify candidate hash, install using real wizard, launch and uninstall
         shell: pwsh
         run: |
-          $name='Chrome-Rust-CEF-0.1.0-beta.6-Setup-x64.exe'
+          $name='Chrome-Rust-CEF-0.1.0-beta.7-Setup-x64.exe'
           $exe=Join-Path $PWD "dist/setup/$name"
           $line=(Get-Content -LiteralPath 'dist/setup/SHA256-Setup-x64.txt' -Raw).Trim()
           if ($line -notmatch ('^([a-f0-9]{64})  ' + [regex]::Escape($name) + '$') -or (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $Matches[1]) { throw 'Candidate checksum mismatch' }
-          .\installer\QA-SETUP.ps1 -Installer $exe -SmokeScript .\qa\smoke-windows.ps1 -AppName Chrome-Rust -Version '0.1.0-beta.6' -ShortcutRelativePath 'Chrome-Rust beta.6.lnk' -TimeoutSeconds 180
+          .\installer\QA-SETUP.ps1 -Installer $exe -SmokeScript .\qa\smoke-windows.ps1 -AppName Chrome-Rust -Version '0.1.0-beta.7' -ShortcutRelativePath 'Chrome-Rust beta.7.lnk' -TimeoutSeconds 180
       - name: Upload tested interactive Setup EXE
         id: setup_artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Chrome-Rust-CEF-beta6-Setup-x64-${{ github.run_attempt }}
+          name: Chrome-Rust-CEF-beta7-Setup-x64-${{ github.run_attempt }}
           path: |
-            dist/setup/Chrome-Rust-CEF-0.1.0-beta.6-Setup-x64.exe
+            dist/setup/Chrome-Rust-CEF-0.1.0-beta.7-Setup-x64.exe
             dist/setup/SHA256-Setup-x64.txt
           if-no-files-found: error
           compression-level: 0

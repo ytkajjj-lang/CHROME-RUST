@@ -263,7 +263,10 @@ impl Window {
                 work: RECT::default(),
                 flags: 0,
             };
-            if GetMonitorInfoW(MonitorFromWindow(window, 2), &mut monitor) != 0 {
+            // Make WM_NCCALCSIZE run before first show, even when centering
+            // does not change size. Otherwise User32 may retain its standard
+            // nonclient frame from CreateWindowEx on some Windows versions.
+            let positioned = if GetMonitorInfoW(MonitorFromWindow(window, 2), &mut monitor) != 0 {
                 let aw = monitor.work.right - monitor.work.left;
                 let ah = monitor.work.bottom - monitor.work.top;
                 let width = result
@@ -281,8 +284,21 @@ impl Window {
                     monitor.work.top + (ah - height) / 2,
                     width,
                     height,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                );
+                    SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE,
+                )
+            } else {
+                SetWindowPos(
+                    window,
+                    NULL,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE,
+                )
+            };
+            if positioned == 0 {
+                return Err(Error::from_thread());
             }
             result.state.init()?;
             let menu = GetSystemMenu(window, 0);
@@ -368,8 +384,11 @@ impl Window {
                     return;
                 }
                 s.saved.set(Some(placement));
-                s.full.set(true);
+                // Restore from maximized while the custom nonclient handler
+                // still owns the frame; don't briefly resurrect the caption
+                // by skipping it before the popup style is actually applied.
                 ShowWindow(hwnd, SW_RESTORE);
+                s.full.set(true);
                 SetWindowLongPtrW(
                     hwnd,
                     GWL_STYLE,

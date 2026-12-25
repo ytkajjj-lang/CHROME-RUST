@@ -480,15 +480,15 @@ fn actual_caption_buttons_and_drag_gap_share_one_tab_row_at_all_supported_scales
     }
 }
 #[test]
-fn caption_reclaim_preserves_resize_frame_and_maximized_work_area_top() {
-    assert_eq!(reclaimed_caption_top(100, 136, 8, None), 108);
-    assert_eq!(reclaimed_caption_top(-500, -428, 16, None), -484);
+fn maximized_caption_keeps_work_area_top_and_native_frame_fallback() {
+    assert_eq!(maximized_caption_top(100, 136, 8, None), 108);
+    assert_eq!(maximized_caption_top(-500, -428, 16, None), -484);
     // Maximized outer frame starts outside the work area on a monitor with a top taskbar.
-    assert_eq!(reclaimed_caption_top(32, 68, 8, Some(40)), 40);
-    assert_eq!(reclaimed_caption_top(-728, -680, 8, Some(-720)), -720);
+    assert_eq!(maximized_caption_top(32, 68, 8, Some(40)), 40);
+    assert_eq!(maximized_caption_top(-728, -680, 8, Some(-720)), -720);
     // Never expand beyond the proposed window or above an already smaller default client.
-    assert_eq!(reclaimed_caption_top(100, 108, 8, Some(0)), 100);
-    assert_eq!(reclaimed_caption_top(100, 105, 8, None), 105);
+    assert_eq!(maximized_caption_top(100, 108, 8, Some(0)), 100);
+    assert_eq!(maximized_caption_top(100, 105, 8, None), 105);
 }
 #[test]
 fn fallback_resize_is_only_outside_the_actual_client_and_keeps_corners() {
@@ -579,5 +579,68 @@ fn five_tools_and_full_height_page_with_or_without_temporary_feedback() {
             16
         )
         .usable()
+    );
+}
+
+#[test]
+fn restored_caption_has_no_native_top_band_at_any_scale() {
+    for dpi in [96, 120, 144, 168, 192, 240] {
+        let border_x = scale(dpi, 8);
+        let border_y = scale(dpi, 9);
+        let outer = BoxPx {
+            x: -1130,
+            y: -640,
+            w: scale(dpi, 1120),
+            h: scale(dpi, 760),
+        };
+        let actual = restored_client_area(outer, border_x, border_y);
+        assert_eq!(actual.y, outer.y);
+        assert_eq!(actual.x, outer.x + border_x);
+        assert_eq!(actual.x + actual.w, outer.x + outer.w - border_x);
+        assert_eq!(actual.y + actual.h, outer.y + outer.h - border_y);
+        let frame = caption_frame(actual.w, actual.h, dpi);
+        let top = scale(dpi, 4);
+        assert_eq!(
+            top_resize_edge(actual.w, actual.h, dpi, actual.w / 2, 0),
+            Some(ResizeEdge::Top)
+        );
+        assert_eq!(
+            top_resize_edge(actual.w, actual.h, dpi, 0, top - 1),
+            Some(ResizeEdge::TopLeft)
+        );
+        assert_eq!(
+            top_resize_edge(actual.w, actual.h, dpi, actual.w - 1, top - 1),
+            Some(ResizeEdge::TopRight)
+        );
+        for b in frame.buttons {
+            assert_eq!(b.y, top);
+            assert_eq!(
+                top_resize_edge(actual.w, actual.h, dpi, b.x + b.w / 2, b.y),
+                None
+            );
+        }
+        assert_eq!(
+            top_resize_edge(actual.w, actual.h, dpi, frame.drag.x, top),
+            None
+        );
+    }
+    let tiny = restored_client_area(
+        BoxPx {
+            x: 1,
+            y: 2,
+            w: 1,
+            h: 1,
+        },
+        9,
+        9,
+    );
+    assert_eq!(
+        tiny,
+        BoxPx {
+            x: 1,
+            y: 2,
+            w: 1,
+            h: 0
+        }
     );
 }

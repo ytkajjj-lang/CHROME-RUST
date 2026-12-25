@@ -368,9 +368,37 @@ pub(super) fn resize_edge(
         None
     }
 }
-/// Preserve the actual frame computed by DefWindowProc. Only the caption is
-/// reclaimed. Maximized windows stop at their monitor's usable work-area top.
-pub(super) fn reclaimed_caption_top(
+/// Keep the native horizontal/bottom resize frame, but make the entire top
+/// edge client-owned. A positive nonclient top inset can make Windows paint
+/// its standard caption above our tabs on some compositor versions.
+pub(super) fn restored_client_area(outer: BoxPx, frame_x: i32, frame_y: i32) -> BoxPx {
+    let x = frame_x.clamp(0, outer.w.max(0) / 2);
+    let y = frame_y.clamp(0, outer.h.max(0));
+    BoxPx {
+        x: outer.x.saturating_add(x),
+        y: outer.y,
+        w: outer.w.max(0) - 2 * x,
+        h: outer.h.max(0) - y,
+    }
+}
+/// Only the empty four-DIP top gutter acts as resize frame. The first
+/// control row starts at four DIP, so no tab, close or window button loses
+/// its hit target even at high DPI. The maximized path never uses this.
+pub(super) fn top_resize_edge(
+    width: i32,
+    height: i32,
+    dpi: u32,
+    x: i32,
+    y: i32,
+) -> Option<ResizeEdge> {
+    if !(0..width).contains(&x) || !(0..height.min(scale(dpi, 4))).contains(&y) {
+        return None;
+    }
+    resize_edge(width, height, x, -1, scale(dpi, 12))
+}
+/// Preserve the genuine maximized frame computed by DefWindowProc. Stop
+/// at the monitor's usable work area instead of covering the taskbar.
+pub(super) fn maximized_caption_top(
     proposed_top: i32,
     native_top: i32,
     frame_height: i32,
