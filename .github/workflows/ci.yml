@@ -57,13 +57,28 @@ jobs:
       - name: Кэш Cargo
         uses: Swatinem/rust-cache@v2
 
+      - name: Версия проекта и сверка с тегом
+        id: version
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          if (-not $version) { throw "Не удалось прочитать version из Cargo.toml." }
+          if ($env:GITHUB_REF -like 'refs/tags/v*') {
+            $tagVersion = $env:GITHUB_REF.Substring('refs/tags/v'.Length)
+            if ($tagVersion -ne $version) {
+              throw "Тег v$tagVersion не совпадает с version = `"$version`" в Cargo.toml. Обновите версию и Cargo.lock перед тегом."
+            }
+          }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Версия сборки: $version"
+
       - name: Сборка release
         run: cargo build --release --locked
 
       - name: Подготовка артефакта
         shell: pwsh
         run: |
-          $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $version = "${{ steps.version.outputs.version }}"
           $dist = "dist/Chrome-Rust-$version-windows-x64"
           New-Item -ItemType Directory -Force $dist | Out-Null
           Copy-Item target/release/chrome-rust.exe "$dist/chrome-rust.exe"
@@ -72,15 +87,14 @@ jobs:
           Compress-Archive -Path "$dist/*" -DestinationPath "dist/Chrome-Rust-$version-windows-x64.zip" -Force
           $exe = Get-Item "$dist/chrome-rust.exe"
           $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash
-          "EXE: $($exe.Length) bytes`nSHA256(EXE): $hash" | Set-Content dist/checksums.txt
-          "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "Chrome-Rust $version (windows-x64)`nEXE: $($exe.Length) bytes`nSHA256(EXE): $hash`nSHA256(ZIP): $((Get-FileHash "dist/Chrome-Rust-$version-windows-x64.zip" -Algorithm SHA256).Hash)" | Set-Content dist/checksums.txt
 
       - name: Загрузка артефакта
         uses: actions/upload-artifact@v4
         with:
-          name: Chrome-Rust-${{ env.VERSION }}-windows-x64
+          name: Chrome-Rust-${{ steps.version.outputs.version }}-windows-x64
           path: |
-            dist/Chrome-Rust-${{ env.VERSION }}-windows-x64.zip
+            dist/Chrome-Rust-${{ steps.version.outputs.version }}-windows-x64.zip
             dist/checksums.txt
           if-no-files-found: error
 
@@ -93,20 +107,32 @@ jobs:
       - name: Получение исходников
         uses: actions/checkout@v4
 
+      - name: Версия из тега
+        id: version
+        shell: bash
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
       - name: Загрузка артефактов сборки
         uses: actions/download-artifact@v4
         with:
-          name: Chrome-Rust-${{ github.ref_name }}-windows-x64
+          name: Chrome-Rust-${{ steps.version.outputs.version }}-windows-x64
           path: dist
 
       - name: Извлечение заметок версии из CHANGELOG.md
         shell: bash
         run: |
-          tag="${GITHUB_REF_NAME#v}"
-          awk -v ver="$tag" '
-            $0 ~ "^## \\[" ver "\\]" { printing=1; next }
-            printing && /^## \[/ { exit }
-            printing { print }
+          version="${{ steps.version.outputs.version }}"
+          # Секция "## [<версия>]" до следующего заголовка "## [" или блока ссылок "[x]: ...".
+          awk -v ver="$version" '
+            $0 ~ "^## \\[" ver "\\]" { in_section = 1; next }
+            in_section && (/^## \[/ || /^\[[^]]+\]: /) { in_section = 0 }
+            in_section {
+              sub(/[[:space:]]+$/, "")
+              if ($0 == "") { if (started) pending++; next }
+              if (started) { while (pending > 0) { print ""; pending-- } }
+              started = 1
+              print
+            }
           ' CHANGELOG.md > release-notes.md
           if [ ! -s release-notes.md ]; then
             echo "Изменения версии ${GITHUB_REF_NAME}." > release-notes.md
@@ -119,7 +145,7 @@ jobs:
           name: Chrome-Rust ${{ github.ref_name }}
           body_path: release-notes.md
           files: |
-            dist/Chrome-Rust-${{ github.ref_name }}-windows-x64.zip
+            dist/Chrome-Rust-${{ steps.version.outputs.version }}-windows-x64.zip
             dist/checksums.txt
           fail_on_unmatched_files: true
           draft: false

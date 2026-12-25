@@ -76,6 +76,19 @@ rustflags = [
 а каталог с `link.exe` добавить в пользовательский `PATH`. В репозитории эти машинно-зависимые
 настройки не хранятся; GitHub Actions использует штатный образ `windows-latest`.
 
+## Релизы
+
+Релиз собирается и публикуется автоматически по тегу `vX.Y.Z` (сначала `quality`, затем сборка
+EXE и публикация GitHub Release с `Chrome-Rust-<версия>-windows-x64.zip` и `checksums.txt`):
+
+```powershell
+# версия в Cargo.toml + Cargo.lock, раздел в CHANGELOG.md — в main, CI зелёный
+git tag -a v0.2.0 -m "Chrome-Rust v0.2.0"
+git push origin v0.2.0
+```
+
+Полная инструкция, чек-лист и действия при ошибках — [docs/RELEASE.md](docs/RELEASE.md).
+
 ## Горячие клавиши
 
 | Клавиши | Действие |
@@ -125,6 +138,7 @@ flowchart TB
 - [DEEPSEEK.md](DEEPSEEK.md) — техническое задание.
 - [RENDERING.md](RENDERING.md) — схема пути «страница → кадр» и план приёмки.
 - [CHANGELOG.md](CHANGELOG.md) — история версий.
+- [docs/RELEASE.md](docs/RELEASE.md) — как выпустить релиз.
 - `TEST_REPORT.md` — реальные результаты проверок (публикуется после выполнения).
 
 ## Лицензия
