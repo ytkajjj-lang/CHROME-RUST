@@ -1,0 +1,131 @@
+param(
+    [Parameter(Mandatory=$true)][System.Diagnostics.Process]$Browser,
+    [Parameter(Mandatory=$true)]$Manifest,
+    [Parameter(Mandatory=$true)][string]$RequestLog,
+    [Parameter(Mandatory=$true)][string]$DownloadDirectory,
+    [Parameter(Mandatory=$true)][string]$QaDirectory,
+    [int]$TimeoutSeconds = 45
+)
+$ErrorActionPreference = 'Stop'
+if ($env:OS -ne 'Windows_NT') { throw 'Extended native smoke requires Windows.' }
+if ($TimeoutSeconds -lt 5 -or $TimeoutSeconds -gt 180) { throw 'Invalid timeout.' }
+$base = [string]$Manifest.base_url
+if ($base -notmatch '^http://127\.0\.0\.1:[0-9]+$') { throw 'Only the isolated local fixture is allowed.' }
+Add-Type -Path (Join-Path $PSScriptRoot 'OwnedWin32.cs')
+$Browser.Refresh()
+if ($Browser.HasExited -or $Browser.MainWindowHandle -eq 0) { throw 'No browser host window.' }
+$owner = [uint32]$Browser.Id
+$root = [IntPtr]$Browser.MainWindowHandle
+[ChromeRustQaWin32]::ValidateRoot($root, $owner)
+$steps = New-Object System.Collections.Generic.List[object]
+$resultFile = Join-Path $QaDirectory 'extended-controls.json'
+$step = 'setup'
+function Pass-Step([string]$Name) {
+    $steps.Add([pscustomobject]@{ test=$Name; result='PASS' })
+    Write-Host "Extended: PASS $Name"
+}
+function Wait-Until([string]$Label, [scriptblock]$Predicate) {
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    $last = ''
+    while ((Get-Date) -lt $deadline) {
+        $Browser.Refresh()
+        if ($Browser.HasExited) { throw "Browser unexpectedly exited during $Label" }
+        try {
+            if (& $Predicate) { return }
+        } catch { $last = $_.Exception.Message }
+        Start-Sleep -Milliseconds 150
+    }
+    throw "Timeout waiting for $Label. $last"
+}
+function Completed([string]$Route) {
+    if (!(Test-Path -LiteralPath $RequestLog)) { return 0 }
+    try {
+        $rows = @(Get-Content -LiteralPath $RequestLog -ErrorAction Stop | ForEach-Object {
+            try { $_ | ConvertFrom-Json -ErrorAction Stop } catch {}
+        })
+        return @($rows | Where-Object { $_.route -eq $Route -and $_.method -eq 'GET' -and $_.status -eq 200 -and $_.completed -eq $true }).Count
+    } catch { return 0 }
+}
+function Address-Is([string]$Url) {
+    return [ChromeRustQaWin32]::Address($root,$owner) -eq $Url
+}
+function Find-VerifiedDownload {
+    $definition = $Manifest.downloads.PSObject.Properties['/download'].Value
+    if (!$definition -or $definition.filename -ne 'fixture-1m.bin' -or
+        $definition.bytes -ne 1048576 -or $definition.sha256 -notmatch '^[0-9a-f]{64}$') {
+        throw 'Unexpected local fixture download manifest.'
+    }
+    # Source downloads.rs reserves a PID-owned nested directory; never search elsewhere.
+    $folders = @(Get-ChildItem -LiteralPath $DownloadDirectory -Directory | Where-Object {
+        $_.Name -match ('^chrome-' + [regex]::Escape([string]$owner) + '-[0-9]+-[0-9]+$') -and
+            -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)
+    })
+    $files = @($folders | ForEach-Object {
+        $path = Join-Path $_.FullName $definition.filename
+        if (Test-Path -LiteralPath $path -PathType Leaf) {
+            $f = Get-Item -LiteralPath $path
+            if (-not ($f.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $f }
+        }
+    })
+    if ($files.Count -gt 1) { throw 'Ambiguous fixture download files.' }
+    if ($files.Count -ne 1 -or $files[0].Length -ne $definition.bytes) { return $false }
+    try { return (Get-FileHash -LiteralPath $files[0].FullName -Algorithm SHA256).Hash -eq $definition.sha256 }
+    catch { return $false }
+}
+try {
+    $step = 'first tab'
+    Wait-Until $step { (Address-Is ($base + '/one')) -and [ChromeRustQaWin32]::TitleCount($root,$owner,'Fixture One') -eq 1 }
+    if ((Completed '/one') -lt 1) { throw 'First fixture response missing.' }
+    if ([ChromeRustQaWin32]::DynamicButtonCount($root,$owner) -ne 2) { throw 'Expected a fresh isolated one-tab profile.' }
+    Pass-Step $step
+
+    $step = 'new tab native button'
+    [ChromeRustQaWin32]::ClickStatic($root,$owner,15)
+    Wait-Until $step { [ChromeRustQaWin32]::DynamicButtonCount($root,$owner) -eq 4 }
+    Pass-Step $step
+
+    $step = 'second tab address navigation to Two'
+    $beforeTwo = Completed '/two'
+    [ChromeRustQaWin32]::Navigate($root,$owner,($base + '/two'))
+    Wait-Until $step { (Completed '/two') -gt $beforeTwo -and (Address-Is ($base + '/two')) -and [ChromeRustQaWin32]::TitleCount($root,$owner,'Fixture Two') -eq 1 }
+    Pass-Step $step
+
+    $step = 'switch first tab retains URL'
+    [ChromeRustQaWin32]::SelectTab($root,$owner,'Fixture One')
+    Wait-Until $step { Address-Is ($base + '/one') }
+    Pass-Step $step
+
+    $step = 'switch second tab retains URL'
+    [ChromeRustQaWin32]::SelectTab($root,$owner,'Fixture Two')
+    Wait-Until $step { Address-Is ($base + '/two') }
+    Pass-Step $step
+
+    $step = 'actual CEF download via address field and file SHA256'
+    if (Find-VerifiedDownload) { throw 'Fixture download already exists before click.' }
+    $beforeDownload = Completed '/download'
+    [ChromeRustQaWin32]::Navigate($root,$owner,($base + '/download'))
+    Wait-Until $step { (Completed '/download') -gt $beforeDownload -and (Find-VerifiedDownload) }
+    Pass-Step $step
+
+    # File verification may precede the final CEF DownloadUpdated callback.
+    Start-Sleep -Milliseconds 1500
+    $step = 'close active second tab returns to first'
+    # Download-only navigation can temporarily leave a pending address; select the known second tab.
+    [ChromeRustQaWin32]::SelectTab($root,$owner,'Fixture Two')
+    [ChromeRustQaWin32]::ClickStatic($root,$owner,16)
+    Wait-Until $step {
+        (Address-Is ($base + '/one')) -and
+        [ChromeRustQaWin32]::TitleCount($root,$owner,'Fixture One') -eq 1 -and
+        [ChromeRustQaWin32]::TitleCount($root,$owner,'Fixture Two') -eq 0
+    }
+    $Browser.Refresh()
+    if ($Browser.HasExited) { throw 'Closing second tab exited whole app.' }
+    Pass-Step $step
+    [pscustomobject]@{ status='PASS'; steps=$steps.ToArray(); note='Existing smoke still verifies normal host exit separately.' } |
+        ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $resultFile -Encoding utf8
+} catch {
+    $steps.Add([pscustomobject]@{ test=$step; result='FAIL'; error=$_.Exception.Message })
+    [pscustomobject]@{ status='FAIL'; steps=$steps.ToArray(); note='No global input or fallback navigation used.' } |
+        ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $resultFile -Encoding utf8
+    throw
+}

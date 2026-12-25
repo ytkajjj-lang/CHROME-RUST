@@ -1,14 +1,13 @@
 name: CI
-
 on:
   push:
-    branches: [main]
+    branches: [main, 'review/cef-beta2*']
     tags: ['v*']
   pull_request:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -20,135 +19,170 @@ env:
 
 jobs:
   quality:
-    name: Форматирование, Clippy, тесты
-    runs-on: windows-latest
+    name: Логика и проверка Windows API (без линковки)
+    runs-on: ubuntu-latest
     steps:
-      - name: Получение исходников
-        uses: actions/checkout@v4
-
-      - name: Установка Rust stable
-        uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-
-      - name: Кэш Cargo
-        uses: Swatinem/rust-cache@v2
-
-      - name: Проверка форматирования
-        run: cargo fmt --all -- --check
-
-      - name: Clippy (предупреждения — ошибки)
-        run: cargo clippy --all-targets --all-features -- -D warnings
-
-      - name: Тесты
-        run: cargo test --all-targets
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: cargo fmt --all -- --check
+      - run: cargo test --locked --lib
+      - run: cargo clippy --locked --target x86_64-pc-windows-msvc --features cef/dox --all-targets -- -D warnings
+      - run: python -B -m unittest discover -s qa -p 'test_fixture.py' -v
 
   build:
-    name: Сборка проверочного EXE каркаса
+    name: Нативная сборка CEF Windows x64 и smoke
     needs: quality
     runs-on: windows-latest
+    timeout-minutes: 60
     outputs:
       version: ${{ steps.package.outputs.version }}
       artifact_name: ${{ steps.package.outputs.artifact_name }}
+      artifact_id: ${{ steps.bundle.outputs.artifact-id }}
     steps:
-      - name: Получение исходников
-        uses: actions/checkout@v4
-
-      - name: Установка Rust stable
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Кэш Cargo
-        uses: Swatinem/rust-cache@v2
-
-      - name: Сборка release
-        run: cargo build --release --locked
-
-      - name: Подготовка артефакта
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Сборка с установленным SDK
         id: package
         shell: pwsh
         run: |
+          $vswhere = Join-Path "${env:ProgramFiles(x86)}" 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'MSVC not present on Windows runner' }
+          $dev = Join-Path $vs 'Common7/Tools/Launch-VsDevShell.ps1'
+          if (!(Test-Path -LiteralPath $dev)) { throw 'Developer PowerShell script not present' }
+          & $dev -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          if (!$env:VCINSTALLDIR -or !$env:WindowsSdkDir) { throw 'MSVC or Windows SDK not configured' }
           $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
-          if ([string]::IsNullOrWhiteSpace($version)) { throw "Cargo version not found" }
-          $artifactName = "Chrome-Rust-Scaffold-$version-windows-x64"
-          $dist = "dist/$artifactName"
-          New-Item -ItemType Directory -Force $dist | Out-Null
-          Copy-Item target/release/chrome-rust.exe "$dist/chrome-rust.exe"
-          Copy-Item README.md, CHANGELOG.md, LICENSE "$dist/"
-          if (Test-Path TEST_REPORT.md) { Copy-Item TEST_REPORT.md "$dist/" }
-          Compress-Archive -Path "$dist/*" -DestinationPath "${dist}.zip" -Force
-          $exe = Get-Item "$dist/chrome-rust.exe"
-          $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash
-          "EXE: $($exe.Length) bytes`nSHA256(EXE): $hash" | Set-Content dist/checksums.txt
-          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "artifact_name=$artifactName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-
-      - name: Загрузка артефакта
+          if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$') { throw 'Invalid beta package version' }
+          $artifact = "Chrome-Rust-CEF-$version-windows-x64"
+          $out = Join-Path $PWD "dist/$artifact"
+          .\BUILD-WINDOWS.ps1 -Output $out
+          Compress-Archive -Path "$out/*" -DestinationPath "dist/$artifact.zip" -CompressionLevel Optimal
+          "version=$version" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "artifact_name=$artifact" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
+      - name: Проверка именно распакованного ZIP — окно, CEF JavaScript, нормальный выход
+        shell: pwsh
+        env:
+          ARTIFACT: ${{ steps.package.outputs.artifact_name }}
+        run: |
+          $unpacked = Join-Path $env:RUNNER_TEMP 'cef-smoke-bundle'
+          $evidence = Join-Path $env:RUNNER_TEMP 'cef-smoke-evidence'
+          New-Item -ItemType Directory -Path $evidence | Out-Null
+          Expand-Archive -LiteralPath "dist/$env:ARTIFACT.zip" -DestinationPath $unpacked
+          foreach ($image in @('chrome-rust.exe','chrome-rust.dll','chrome_elf.dll')) {
+            $signature = Get-AuthenticodeSignature -FilePath (Join-Path $unpacked $image)
+            Write-Host "$image Authenticode: $($signature.Status)"
+          }
+          $env:TEMP = $evidence
+          $env:TMP = $evidence
+          foreach ($script in @('qa/smoke-windows.ps1','qa/extended-controls.ps1')) {
+            $tokens = $null
+            $errors = $null
+            $null = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD $script), [ref]$tokens, [ref]$errors)
+            if ($errors.Count -gt 0) { throw "QA syntax: $errors" }
+          }
+          .\qa\smoke-windows.ps1 -Exe "$unpacked/chrome-rust.exe" -StartupSeconds 120 -Extended
+          $hash = (Get-FileHash -LiteralPath "dist/$env:ARTIFACT.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText((Join-Path $PWD 'dist/SHA256SUMS.txt'), "$hash  $env:ARTIFACT.zip`n", [Text.Encoding]::ASCII)
+      - name: Загрузить проверенный bundle
+        id: bundle
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.package.outputs.artifact_name }}
+          name: ${{ steps.package.outputs.artifact_name }}-${{ github.run_attempt }}
           path: |
             dist/${{ steps.package.outputs.artifact_name }}.zip
-            dist/checksums.txt
+            dist/SHA256SUMS.txt
           if-no-files-found: error
+          compression-level: 0
+      - name: Получить только протоколы loopback smoke
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cef-smoke-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/manifest.json
+            ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/requests.jsonl
+            ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/extended-controls.json
+          if-no-files-found: ignore
 
   release:
-    name: GitHub Release (тег v*)
-    if: startsWith(github.ref, 'refs/tags/v')
+    name: Beta prerelease (однократный согласованный выпуск)
+    # This one release is authorized only by a main push whose commit has the
+    # intentional marker. The release tag is created only after native smoke.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish-cef-beta.2]') && needs.build.outputs.version == '0.1.0-beta.2'
     needs: [quality, build]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - name: Получение исходников
-        uses: actions/checkout@v4
-
-      - name: Проверка тега версии
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          merge-multiple: true
+          path: deliver
+      - name: Verify the packaged bytes
         shell: bash
         env:
-          CARGO_VERSION: ${{ needs.build.outputs.version }}
+          ARTIFACT: ${{ needs.build.outputs.artifact_name }}
         run: |
-          if [[ -z "$CARGO_VERSION" || "$GITHUB_REF_NAME" != "v$CARGO_VERSION" ]]; then
-            printf 'Tag %s does not match Cargo version %s\n' "$GITHUB_REF_NAME" "$CARGO_VERSION" >&2
+          set -euo pipefail
+          [[ "$ARTIFACT" == "Chrome-Rust-CEF-0.1.0-beta.2-windows-x64" ]]
+          cd deliver
+          [[ -f "$ARTIFACT.zip" && -f SHA256SUMS.txt ]]
+          [[ "$(wc -l < SHA256SUMS.txt)" == 1 ]]
+          [[ "$(cut -c 67- SHA256SUMS.txt)" == "$ARTIFACT.zip" ]]
+          sha256sum --check SHA256SUMS.txt
+      - name: Publish new prerelease without replacing an existing release or tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ needs.build.outputs.artifact_name }}
+        run: |
+          set -euo pipefail
+          tag=v0.1.0-beta.2
+          [[ "$GITHUB_REPOSITORY" == "ytkajjj-lang/CHROME-RUST" ]]
+          [[ "$GITHUB_REF" == "refs/heads/main" ]]
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$(git ls-remote origin refs/heads/main | cut -f 1)" == "$GITHUB_SHA" ]]
+          existing="$(git ls-remote --tags origin "refs/tags/$tag")"
+          if [[ -n "$existing" ]]; then
+            echo "Tag $tag already exists; refusing to replace it."
             exit 1
           fi
-
-      - name: Загрузка артефактов сборки
-        uses: actions/download-artifact@v4
-        with:
-          name: ${{ needs.build.outputs.artifact_name }}
-          path: dist
-
-      - name: Извлечение заметок версии из CHANGELOG.md
-        shell: bash
-        run: |
-          tag="${GITHUB_REF_NAME#v}"
-          awk -v ver="$tag" '
-            index($0, "## [" ver "]") == 1 { printing=1; next }
-            printing && /^## \[/ { exit }
-            printing { print }
-          ' CHANGELOG.md > release-notes.md
-          if [ ! -s release-notes.md ]; then
-            echo "Изменения версии ${GITHUB_REF_NAME}." > release-notes.md
-          fi
-          cat release-notes.md
-
-      - name: Публикация предварительного выпуска исходного кода
-        if: contains(needs.build.outputs.version, '-')
-        uses: softprops/action-gh-release@v2
-        with:
-          name: Chrome-Rust ${{ github.ref_name }} (каркас)
-          body_path: release-notes.md
-          draft: false
-          prerelease: true
-          make_latest: false
-
-      - name: Публикация GitHub Release
-        if: "!contains(needs.build.outputs.version, '-')"
-        uses: softprops/action-gh-release@v2
-        with:
-          name: Chrome-Rust ${{ github.ref_name }}
-          body_path: release-notes.md
-          files: |
-            dist/${{ needs.build.outputs.artifact_name }}.zip
-            dist/checksums.txt
-          fail_on_unmatched_files: true
-          draft: false
-          prerelease: false
+          cat > release-notes.md <<'NOTES'
+          **Chrome-Rust CEF — beta.2 (Windows x64)**
+          
+          Нативная Rust-оболочка с закреплённым официальным Chromium Embedded Framework, без WebView2.
+          Скачайте ZIP, распакуйте целиком и запускайте chrome-rust.exe из распакованной папки.
+          Не отделяйте exe от DLL, ресурсов и locales. SHA256SUMS.txt проверяет целый ZIP.
+          В комплекте лицензии проекта и официального CEF/Chromium.
+          
+          Эта ревизия прошла native Windows x64 build и smoke на GitHub Actions: целостность
+          CEF runtime, окно, локальный HTTP, выполнение JavaScript в CEF, две вкладки,
+          переключение, навигация, загрузка 1 МиБ с SHA256, сохранение сессии и нормальный выход.
+          Пиксельный/ручной UI, YouTube, пауза/возобновление загрузок, фоновое аудио и производительность
+          на ПК пользователя пока не проверены; совместимость проприетарных кодеков не обещается.
+          Это предварительная версия, не стабильный релиз. См. README и TEST_REPORT.md.
+          NOTES
+          # REST creates a new ref atomically; it rejects a tag created in a race.
+          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$tag" -f "sha=$GITHUB_SHA" >/dev/null
+          gh release create "$tag" --verify-tag --prerelease --latest=false \
+            --title "Chrome-Rust $tag (CEF beta)" --notes-file release-notes.md \
+            "deliver/$ARTIFACT.zip" deliver/SHA256SUMS.txt
