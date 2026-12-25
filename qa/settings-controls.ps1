@@ -29,6 +29,7 @@ if ($profile -ne (Join-Path $qa 'profile') -or $downloadRoot -ne (Join-Path $qa 
 $exePath=(Resolve-Path -LiteralPath $Exe).Path
 if ((Split-Path -Leaf $exePath) -ne 'chrome-rust.exe') { throw 'Expected verified bundle bootstrap.' }
 if (-not ('ChromeRustQaWin32' -as [type])) { Add-Type -Path (Join-Path $PSScriptRoot 'OwnedWin32.cs') }
+if (-not ('ChromeRustQaLongPage' -as [type])) { Add-Type -Path (Join-Path $PSScriptRoot 'LongPageWin32.cs') }
 $sessionPath=Join-Path $profile 'session.json'
 $evidence=Join-Path $qa 'settings-controls.json'
 $steps=New-Object 'System.Collections.Generic.List[object]'
@@ -94,14 +95,15 @@ function Complete-Check([System.Diagnostics.Process]$Process,[IntPtr]$Window,[ui
     Write-Host "Settings $Kind check outcome: $state (network failures explicitly reported, never claimed success)"
     return $state
 }
-function Capture-Settings([System.Diagnostics.Process]$Process,[IntPtr]$Window,[uint32]$PidValue,[switch]$Appearance) {
-    if (![ChromeRustQaWin32]::SettingsPanelOpen($Window,$PidValue) -or
-        [ChromeRustQaWin32]::Address($Window,$PidValue) -ne ($base+'/one')) { throw 'Incorrect fixture settings screenshot state.' }
+function Capture-View([System.Diagnostics.Process]$Process,[IntPtr]$Window,[uint32]$PidValue,[string]$Name,[bool]$Panel) {
+    if ([ChromeRustQaWin32]::SettingsPanelOpen($Window,$PidValue) -ne $Panel -or
+        [ChromeRustQaWin32]::Address($Window,$PidValue) -ne ($base+'/one')) { throw 'Incorrect owned fixture screenshot state.' }
     $winPS=Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
     $helper=Join-Path $PSScriptRoot 'CaptureOwnedWindow.ps1'
-    $output=Join-Path $qa $(if ($Appearance) { 'native-window-appearance.png' } else { 'native-window-settings.png' })
+    $output=Join-Path $qa $Name
     try {
         $started=$Process.StartTime.ToUniversalTime().ToString('o')
+        Start-Sleep -Milliseconds 250
         $capture=Start-Process -FilePath $winPS -ArgumentList @('-NoProfile','-NonInteractive','-STA','-File',('"' + $helper + '"'),'-RootHandle',([string]$Window.ToInt64()),'-OwnerPid',([string]$PidValue),'-StartedUtc',$started,'-OutputPath',('"' + $output + '"')) -PassThru
         try {
             $ok=$capture.WaitForExit(15000)
@@ -110,6 +112,23 @@ function Capture-Settings([System.Diagnostics.Process]$Process,[IntPtr]$Window,[
         } finally { $capture.Dispose() }
     } catch { }
     return 'UNAVAILABLE'
+}
+function Capture-Wide([System.Diagnostics.Process]$Process,[IntPtr]$Window,[uint32]$PidValue,[string]$Name,[bool]$Panel) {
+    $original=[ChromeRustQaLongPage]::CaptureBounds($Window,$PidValue)
+    try {
+        # Resize only this verified fixture HWND. No desktop display-mode or DPI change.
+        [ChromeRustQaLongPage]::SetCaptureBounds($Window,$PidValue,[int[]]@($original[0],$original[1],1920,1080))
+        $size=[ChromeRustQaLongPage]::CaptureBounds($Window,$PidValue)
+        if ($size[2] -ne 1920 -or $size[3] -ne 1080) { return 'UNAVAILABLE' }
+        return Capture-View $Process $Window $PidValue $Name $Panel
+    } catch {
+        Write-Host "Wide owned capture unavailable ($($_.Exception.Message))"
+        return 'UNAVAILABLE'
+    } finally {
+        [ChromeRustQaLongPage]::SetCaptureBounds($Window,$PidValue,$original)
+        $restored=[ChromeRustQaLongPage]::CaptureBounds($Window,$PidValue)
+        if (($restored -join ',') -ne ($original -join ',')) { throw 'Owned screenshot window bounds did not restore.' }
+    }
 }
 function Close-One([System.Diagnostics.Process]$Process) {
     # Never click arbitrary modals. No external page was opened and only one
@@ -133,13 +152,16 @@ function Start-Restored([bool]$Expected) {
 }
 try {
     $step='default startup update check off with idle status and no verified release action'
+    $browserSmall=Capture-View $Browser $root $owner 'native-window-browser.png' $false
+    $browserWide=Capture-Wide $Browser $root $owner 'native-window-browser-wide.png' $false
     Open-Settings $Browser $root $owner
     Wait-Until $Browser 'default off persisted' { Pref-Is $false }
     if ([ChromeRustQaWin32]::SettingsAutoText($root,$owner) -ne $off -or
         (Status-Class ([ChromeRustQaWin32]::SettingsStatus($root,$owner))) -ne 'NOT_CHECKED' -or
         [ChromeRustQaWin32]::SettingsReleaseAvailable($root,$owner)) { throw 'Fresh settings not default-off/unchecked.' }
-    $screenshot=Capture-Settings $Browser $root $owner
-    Pass-Step $step @{owned_hwnd_capture=$screenshot;limitation='Best-effort PrintWindow, not visual acceptance.'}
+    $screenshot=Capture-View $Browser $root $owner 'native-window-settings.png' $true
+    $settingsWide=Capture-Wide $Browser $root $owner 'native-window-settings-wide.png' $true
+    Pass-Step $step @{owned_hwnd_capture=$screenshot;browser_small=$browserSmall;browser_wide=$browserWide;settings_wide=$settingsWide;limitation='Best-effort owned HWND PrintWindow, not actual monitor-mode or visual acceptance.'}
 
     $step='manual Check Now executes real own GitHub update check while startup off'
     [ChromeRustQaWin32]::PostSettingsAction($root,$owner,'check')
@@ -216,9 +238,14 @@ try {
     [ChromeRustQaWin32]::ClickBeta5Editor($disabledRoot,$disabledOwner,64)
     Wait-Until $disabledRun 'theme apply persisted' { (Read-Prefs).theme.colors.background -eq '#F5F7FA' }
     if ([ChromeRustQaWin32]::Address($disabledRoot,$disabledOwner) -ne ($base+'/one') -or (Completed '/one') -ne $oneBefore -or (Completed '/render-ready' 204) -ne $readyBefore) { throw 'Appearance actions navigated/reloaded the fixture.' }
-    $appearanceScreenshot=Capture-Settings $disabledRun $disabledRoot $disabledOwner -Appearance
+    $appearanceScreenshot=Capture-View $disabledRun $disabledRoot $disabledOwner 'native-window-appearance.png' $true
+    $appearanceWide=Capture-Wide $disabledRun $disabledRoot $disabledOwner 'native-window-appearance-wide.png' $true
+    [ChromeRustQaWin32]::ToggleSettingsPanel($disabledRoot,$disabledOwner)
+    Wait-Until $disabledRun 'closed settings for light browser capture' {-not [ChromeRustQaWin32]::SettingsPanelOpen($disabledRoot,$disabledOwner)}
+    $lightBrowser=Capture-View $disabledRun $disabledRoot $disabledOwner 'native-window-browser-light.png' $false
+    $lightWide=Capture-Wide $disabledRun $disabledRoot $disabledOwner 'native-window-browser-light-wide.png' $false
     Close-One $disabledRun
-    Pass-Step $step @{visual_pixel_test=$false;verified_native_fields_and_persistence=$true;owned_hwnd_capture=$appearanceScreenshot}
+    Pass-Step $step @{visual_pixel_test=$false;verified_native_fields_and_persistence=$true;owned_hwnd_capture=$appearanceScreenshot;appearance_wide=$appearanceWide;light_browser=$lightBrowser;light_wide=$lightWide}
 
     $step='provider and applied solid appearance restored in actual restarted native controls'
     $styled=Start-Restored $false; $styledOwner=[uint32]$styled.Id; $styledRoot=[IntPtr]$styled.MainWindowHandle

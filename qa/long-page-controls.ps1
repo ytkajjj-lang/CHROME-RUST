@@ -52,7 +52,24 @@ function Mark([string]$Which){
     $exe=Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe';$helper=Join-Path $PSScriptRoot 'InvokeLongFixture.ps1';$out=Join-Path $qa "long-$Which-uia.stdout.log";$err=Join-Path $qa "long-$Which-uia.stderr.log"
     if((Test-Path -LiteralPath $out) -or (Test-Path -LiteralPath $err)){throw 'Unexpected existing UIA logs.'}
     $p=Start-Process -FilePath $exe -ArgumentList @('-NoProfile','-NonInteractive','-STA','-File',('"'+$helper+'"'),'-RootHandle',([string]$root.ToInt64()),'-OwnerPid',([string]$owner),'-Which',$Which) -NoNewWindow -RedirectStandardOutput $out -RedirectStandardError $err -PassThru
-    try{if(!$p.WaitForExit(30000)){Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue;throw 'Owned fixture UIA timed out.'};if($p.ExitCode -ne 0){throw "Owned fixture UIA failed ($($p.ExitCode)); see isolated logs."}}finally{$p.Dispose()}
+    try {
+        if (!$p.WaitForExit(35000)) {
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            $null=$p.WaitForExit(3000)
+            throw 'Owned fixture UIA timed out.'
+        }
+        if ($p.ExitCode -ne 0) { throw "Owned fixture UIA failed ($($p.ExitCode)); see isolated logs." }
+    } finally {
+        foreach ($path in @($out,$err)) {
+            try {
+                if (Test-Path -LiteralPath $path -PathType Leaf) {
+                    Write-Host "LongPage $([IO.Path]::GetFileName($path)):"
+                    Get-Content -LiteralPath $path -TotalCount 30 | ForEach-Object { Write-Host $_.Substring(0,[Math]::Min(1024,$_.Length)) }
+                }
+            } catch { Write-Host 'Unable to read isolated helper diagnostics.' }
+        }
+        $p.Dispose()
+    }
 }
 try {
     $step='first long document';[ChromeRustQaWin32]::Navigate($root,$owner,"$base/long-page-a");$a=Capture 'a' $null $false $true $false

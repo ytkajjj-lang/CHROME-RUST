@@ -21,7 +21,7 @@ jobs:
       - name: Native GUI test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends xvfb xauth xdotool openssl libgtk-3-0t64 libnss3 libasound2t64 libgbm1 libxkbcommon0 libxss1 libatk-bridge2.0-0t64 libdrm2 fonts-dejavu-core
+          sudo apt-get install -y --no-install-recommends xvfb xauth xdotool x11-utils x11-apps openbox openssl libgtk-3-0t64 libnss3 libasound2t64 libgbm1 libxkbcommon0 libxss1 libatk-bridge2.0-0t64 libdrm2 fonts-dejavu-core
       - name: Prepare pinned official SDK and Rust dependencies
         run: |
           python3 -B tools/linux_cef.py --cache "$CEF_PATH"
@@ -48,7 +48,22 @@ jobs:
           if ! unshare -Ur true; then
             sudo chmod 4755 /opt/chrome-rust-preview/chrome-sandbox
           fi
-          xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' python3 -B qa/linux-smoke.py /opt/chrome-rust-preview/chrome-rust --evidence "$RUNNER_TEMP/linux-evidence"
+          # Stock distro window manager on the isolated Xvfb display, so
+          # focus/activation follows the normal EWMH desktop route. No shell
+          # or browser receives input on the runner's unrelated displays.
+          mkdir -p "$RUNNER_TEMP/linux-evidence" "$RUNNER_TEMP/linux-wm-home"
+          xvfb-run -a -s '-screen 0 1280x800x24 -dpi 96 -nolisten tcp' bash -euo pipefail -c '
+            HOME="$RUNNER_TEMP/linux-wm-home" XDG_CONFIG_HOME="$RUNNER_TEMP/linux-wm-home" openbox --sm-disable >"$RUNNER_TEMP/linux-evidence/wm.log" 2>&1 &
+            wm=$!
+            trap "kill $wm 2>/dev/null || true; wait $wm 2>/dev/null || true" EXIT
+            ready=0
+            for _ in {1..50}; do
+              if xprop -root _NET_SUPPORTING_WM_CHECK | grep -Eq "window id # 0x[1-9a-f]"; then ready=1; break; fi
+              sleep .1
+            done
+            test "$ready" = 1
+            python3 -B qa/linux-smoke.py /opt/chrome-rust-preview/chrome-rust --evidence "$RUNNER_TEMP/linux-evidence"
+          '
       - uses: actions/upload-artifact@v4
         if: always()
         with:

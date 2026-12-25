@@ -14,7 +14,7 @@ $directory = Split-Path -Parent $p
 if (!$p.StartsWith($evidence,[StringComparison]::OrdinalIgnoreCase) -or
     (Split-Path -Parent $directory).TrimEnd('\') -ne $evidence.TrimEnd('\') -or
     (Split-Path -Leaf $directory) -notmatch '^ChromeRust-QA-[a-f0-9]{32}$' -or
-    (Split-Path -Leaf $p) -notin @('native-window-one.png','native-window-media.png','native-window-settings.png') -or
+    (Split-Path -Leaf $p) -notin @('native-window-one.png','native-window-media.png','native-window-settings.png','native-window-appearance.png','native-window-browser.png','native-window-browser-wide.png','native-window-settings-wide.png','native-window-appearance-wide.png','native-window-browser-light.png','native-window-browser-light-wide.png') -or
     (Test-Path -LiteralPath $p) -or
     ((Get-Item -LiteralPath $directory).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
     throw 'Unexpected isolated capture destination.'

@@ -20,7 +20,7 @@ def article(which):
     return ('''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Fixture Long ''' + which.upper() + '''</title>
 <style>body{margin:0;color:#152435;background:#f4f6fb;font:18px system-ui}header{position:fixed;top:0;left:0;right:0;height:60px;background:#fff;border-bottom:1px solid #999;padding:8px;box-sizing:border-box;z-index:1}main{padding-top:76px;margin:0 12px}section{height:112px;overflow:hidden;border-bottom:1px solid #ccc;box-sizing:border-box}h2,p{margin:4px 0}input{width:125px}</style>
-<header><label for="marker">Fixture form marker</label> <input id="marker" type="text" autocomplete="off" value=""> <button id="go" type="button">Scroll fixture article</button></header><main>''' + sections + '''</main>
+<header><label for="marker">Fixture form marker</label> <input id="marker" type="text" aria-label="Fixture A_OR_B form marker" autocomplete="off" value=""> <button id="go" type="button" aria-label="Scroll fixture article A_OR_B">Scroll fixture article</button></header><main>''' + sections + '''</main>
 <script>
 "use strict";
 const which = "''' + which + '''";
@@ -42,7 +42,7 @@ field.addEventListener("input",report);
 window.addEventListener("resize",report);
 document.addEventListener("visibilitychange",report);
 setInterval(report,1000);report();
-</script></html>''').encode("utf-8")
+</script></html>''').replace("A_OR_B", which.upper()).encode("utf-8")
 
 
 def parse_event(query):

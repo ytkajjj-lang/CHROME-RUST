@@ -113,28 +113,15 @@ jobs:
           }
           $env:TEMP = $evidence
           $env:TMP = $evidence
-          foreach ($script in @('qa/smoke-windows.ps1','qa/extended-controls.ps1','qa/download-controls.ps1','qa/session-restart.ps1','qa/media-controls.ps1','qa/InvokeMediaPlay.ps1','qa/CaptureOwnedWindow.ps1','qa/history-controls.ps1','qa/settings-controls.ps1','qa/video-probe.ps1','qa/security-controls.ps1','qa/InvokeSecurityMarker.ps1','qa/InspectOfflineHome.ps1','qa/InvokeLongFixture.ps1','qa/long-page-controls.ps1','qa/privacy-controls.ps1','qa/video-timing.ps1')) {
+          foreach ($script in @('qa/smoke-windows.ps1','qa/extended-controls.ps1','qa/download-controls.ps1','qa/session-restart.ps1','qa/media-controls.ps1','qa/InvokeMediaPlay.ps1','qa/CaptureOwnedWindow.ps1','qa/history-controls.ps1','qa/settings-controls.ps1','qa/video-probe.ps1','qa/security-controls.ps1','qa/InvokeSecurityMarker.ps1','qa/InspectOfflineHome.ps1','qa/InvokeLongFixture.ps1','qa/long-page-controls.ps1','qa/privacy-controls.ps1','qa/video-timing.ps1','qa/run-native-phases.ps1')) {
             $tokens = $null
             $errors = $null
             $null = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD $script), [ref]$tokens, [ref]$errors)
             if ($errors.Count -gt 0) { throw "QA syntax: $errors" }
           }
-          .\qa\smoke-windows.ps1 -Exe "$unpacked/chrome-rust.exe" -StartupSeconds 120 -Extended -Downloads -SessionRestart
-          .\qa\smoke-windows.ps1 -Exe "$unpacked/chrome-rust.exe" -StartupSeconds 120 -Media
-          .\qa\smoke-windows.ps1 -Exe "$unpacked/chrome-rust.exe" -StartupSeconds 120 -History
-          .\qa\smoke-windows.ps1 -Exe "$unpacked/chrome-rust.exe" -StartupSeconds 120 -Settings
-          .\qa\smoke-windows.ps1 -Exe "$unpacked/chrome-rust.exe" -StartupSeconds 120 -Security
-          .\qa\smoke-windows.ps1 -Exe "$unpacked/chrome-rust.exe" -StartupSeconds 120 -LongPage
-          .\qa\smoke-windows.ps1 -Exe "$unpacked/chrome-rust.exe" -StartupSeconds 120 -Privacy
+          .\qa\run-native-phases.ps1 -Exe "$unpacked/chrome-rust.exe" -Architecture x64
           $hash = (Get-FileHash -LiteralPath "dist/$env:ARTIFACT.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
           [IO.File]::WriteAllText((Join-Path $PWD 'dist/SHA256SUMS-x64.txt'), "$hash  $env:ARTIFACT.zip`n", [Text.Encoding]::ASCII)
-      - name: Required pinned local VP9 two-video native probe
-        shell: pwsh
-        run: |
-          $unpacked = Join-Path $env:RUNNER_TEMP 'cef-smoke-bundle'
-          # Pinned original VP9 streams require no FFmpeg on the Windows runner;
-          # a real renderer/timeline failure is not converted into a pass.
-          .\qa\video-probe.ps1 -Exe "$unpacked/chrome-rust.exe"
       - name: Compare exact previous beta.4 on same hosted x64 runner (diagnostic, not release gate)
         continue-on-error: true
         shell: pwsh
@@ -190,6 +177,7 @@ jobs:
         with:
           name: cef-smoke-evidence-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
+            ${{ runner.temp }}/cef-smoke-evidence/native-phase-summary.json
             ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/manifest.json
             ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/requests.jsonl
             ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/extended-controls.json
@@ -200,11 +188,21 @@ jobs:
             ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/settings-controls.json
             ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/security-controls.json
             ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/long-page-controls.json
+            ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/long-a-uia.stdout.log
+            ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/long-a-uia.stderr.log
+            ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/long-b-uia.stdout.log
+            ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/long-b-uia.stderr.log
             ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/privacy-controls.json
             ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/native-window-one.png
             ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/native-window-media.png
             ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/native-window-settings.png
             ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/native-window-appearance.png
+            ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/native-window-browser.png
+            ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/native-window-browser-wide.png
+            ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/native-window-settings-wide.png
+            ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/native-window-appearance-wide.png
+            ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/native-window-browser-light.png
+            ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/native-window-browser-light-wide.png
             ${{ runner.temp }}/ChromeRust-QA-Video-*/manifest.json
             ${{ runner.temp }}/ChromeRust-QA-Video-*/requests.jsonl
             ${{ runner.temp }}/ChromeRust-QA-Video-*/video-probe.json

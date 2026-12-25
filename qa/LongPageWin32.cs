@@ -53,6 +53,25 @@ public static class ChromeRustQaLongPage {
         if(w<420||h<370)throw new InvalidOperationException("Hosted work area too small for layout regression");
         if(!SetWindowPos(root,IntPtr.Zero,info.Work.Left+10,info.Work.Top+10,w,h,0x14))throw new InvalidOperationException("Owned resize failed");
     }
+    // Actual HWND bounds for fixture screenshots only (not a monitor-mode change).
+    public static int[] CaptureBounds(IntPtr root,uint owner){
+        var old=DpiContext();try{
+            Host(root,owner);Rect r;
+            if(IsIconic(root)||!GetWindowRect(root,out r))throw new InvalidOperationException("Owned capture bounds unavailable");
+            return new int[]{r.Left,r.Top,r.W,r.H};
+        }finally{SetThreadDpiAwarenessContext(old);}
+    }
+    public static void SetCaptureBounds(IntPtr root,uint owner,int[] bounds){
+        if(Environment.GetEnvironmentVariable("GITHUB_ACTIONS")!="true"||Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")!="github-hosted")
+            throw new InvalidOperationException("Owned screenshot resize is hosted CI only");
+        if(bounds==null||bounds.Length!=4||bounds[2]<320||bounds[2]>4096||bounds[3]<240||bounds[3]>2160)
+            throw new InvalidOperationException("Invalid bounded capture window size");
+        var old=DpiContext();try{
+            Host(root,owner);
+            if(IsIconic(root)||!SetWindowPos(root,IntPtr.Zero,bounds[0],bounds[1],bounds[2],bounds[3],0x14))
+                throw new InvalidOperationException("Owned screenshot resize failed");
+        }finally{SetThreadDpiAwarenessContext(old);}
+    }
     public static bool Minimized(IntPtr root,uint owner){Host(root,owner);return IsIconic(root);}
     public static void Minimize(IntPtr root,uint owner){Host(root,owner);if(!ShowWindowAsync(root,6))throw new InvalidOperationException("Owned minimize failed");}
     public static void Restore(IntPtr root,uint owner){Host(root,owner);if(!ShowWindowAsync(root,9))throw new InvalidOperationException("Owned restore failed");}

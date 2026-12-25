@@ -4,6 +4,7 @@ import collections
 import http.server
 import json
 import os
+import re
 from pathlib import Path
 import signal
 import shutil
@@ -70,18 +71,31 @@ def children(pid):
     return found
 def fields(pid):
     return dict(line.split(":",1) for line in Path(f"/proc/{pid}/status").read_text().splitlines() if ":" in line)
+def process_role(pid):
+    argv=Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+    comm=Path(f"/proc/{pid}/comm").read_text().strip()
+    # Forked zygote children may retain the zygote argv in procfs. The pinned
+    # Chromium 158.0.8127.108 renderer_main.cc:202 names its own main thread
+    # CrRendererMain. Require this exact engine marker or renderer argv, and
+    # still require the real kernel seccomp/NoNewPrivs checks below.
+    renderer=b"--type=renderer" in argv or comm=="CrRendererMain"
+    return argv,comm,renderer
 def sandbox_status(root):
+    verified=[]
     for p in children(root):
         try:
-            cmd=Path(f"/proc/{p}/cmdline").read_bytes().split(b"\0")
-            if b"--type=renderer" not in cmd: continue
+            cmd,comm,renderer=process_role(p)
+            if not renderer: continue
             status,broker=fields(p),fields(root)
-            if "--no-sandbox" in [s.decode(errors="ignore") for s in cmd]:raise RuntimeError("unsandboxed renderer switch")
+            if b"--no-sandbox" in cmd:raise RuntimeError("unsandboxed renderer switch")
             added=int(status["Seccomp_filters"])>int(broker["Seccomp_filters"])
-            if int(status["Seccomp"])==2 and int(status["NoNewPrivs"])==1 and added:
-                return {"renderer_seccomp":2,"renderer_no_new_privs":1,"renderer_filters":int(status["Seccomp_filters"]),"browser_filters":int(broker["Seccomp_filters"])}
-        except (FileNotFoundError,ProcessLookupError): continue
-    return None
+            if int(status["Seccomp"])!=2 or int(status["NoNewPrivs"])!=1 or not added:
+                return None
+            verified.append({"renderer_identity":"argv" if b"--type=renderer" in cmd else comm,
+                             "renderer_seccomp":2,"renderer_no_new_privs":1,
+                             "renderer_filters":int(status["Seccomp_filters"]),"browser_filters":int(broker["Seccomp_filters"])})
+        except (FileNotFoundError,PermissionError,ProcessLookupError): continue
+    return {"verified_renderers":verified} if verified else None
 
 result={"target":"Linux x86_64/X11","binary":binary.name,"passed":[]}
 with tempfile.TemporaryDirectory(prefix="chrome-rust-native-") as tmp:
@@ -115,19 +129,48 @@ with tempfile.TemporaryDirectory(prefix="chrome-rust-native-") as tmp:
             ids=capture("xdotool","search","--onlyvisible","--name","Chrome-Rust.*Linux preview",check=False).splitlines()
             return ids[-1] if ids else None
         wid=wait(window,"no native preview window")
-        capture("xdotool","windowfocus","--sync",wid)
+        wm=shutil.which("xprop") and "window id #" in capture("xprop","-root","_NET_SUPPORTING_WM_CHECK",check=False)
+        if wm:
+            capture("xdotool","windowactivate","--sync",wid)
+            wait(lambda:capture("xdotool","getactivewindow",check=False)==wid,"window manager did not activate owned window")
+        else:
+            capture("xdotool","windowfocus","--sync",wid)
         wait(lambda:trace_count("browser-created")>before,"native window mapped but first BrowserView never completed creation")
     def key(seq):capture("xdotool","key","--clearmodifiers",seq)
-    def edit_address(url):
+    def address_rect():
+        matches=re.findall(r"^preview-address-bounds (-?\d+) (-?\d+) (\d+) (\d+)$",
+                           (a.evidence/"browser.log").read_text(errors="replace"),re.M)
+        return tuple(map(int,matches[-1])) if matches else None
+    def address_focused():
+        record=(a.evidence/"browser.log").read_text(errors="replace")
+        ready=record.rfind("preview-event address-ready\n")
+        return ready>=0 and ready>record.rfind("preview-event address-blur\n")
+    def focus_address_mouse():
+        # Actual CEF native control bounds in screen DIPs; CI fixes Xvfb DPI
+        # at 96 (scale 1). Confirm the center lies inside our own X11 client
+        # window before sending the real pointer event.
+        x,y,w,h=wait(address_rect,"native address field has no laid-out bounds",8)
+        g=dict(v.split("=",1) for v in capture("xdotool","getwindowgeometry","--shell",wid).splitlines() if "=" in v)
+        cx,cy=x+w//2,y+h//2
+        assert int(g["X"])<=cx<int(g["X"])+int(g["WIDTH"]) and int(g["Y"])<=cy<int(g["Y"])+int(g["HEIGHT"]), "address geometry outside owned window"
+        result["address_bounds"]=[x,y,w,h]
+        capture("xdotool","mousemove","--sync",str(cx),str(cy),"click","1")
+        wait(address_focused,"mouse click did not focus the laid-out native address field",8)
+        key("ctrl+a")
+    def focus_address_shortcut():
         before=trace_count("address-ready")
+        routed=trace_count("address-shortcut")
         key("ctrl+l")
-        wait(lambda:trace_count("address-ready")>before,"Ctrl+L did not focus the native address field",8)
-        # XTEST requests are asynchronous: wait for actual address focus,
-        # type at normal human speed, then allow the final X keyup to drain.
+        wait(lambda:trace_count("address-shortcut")>routed,"Ctrl+L did not reach any native/browser shortcut callback",8)
+        wait(lambda:trace_count("address-ready")>before,"Ctrl+L routed but did not focus the native address field",8)
+    def edit_address(url,mouse=False):
+        if mouse:focus_address_mouse()
+        else:focus_address_shortcut()
+        # Real XTEST key events, not direct setting of a CEF field.
         capture("xdotool","type","--clearmodifiers","--delay","15",url)
         time.sleep(.15)
-    def navigate(url):
-        edit_address(url)
+    def navigate(url,mouse=False):
+        edit_address(url,mouse)
         before=trace_count("address-submit")
         key("Return")
         wait(lambda:trace_count("address-submit")>before,"Return did not reach native address submission",8)
@@ -142,12 +185,17 @@ with tempfile.TemporaryDirectory(prefix="chrome-rust-native-") as tmp:
     try:
         start(); wait(lambda:title("1/1"),"home tab missing")
         result["passed"].append("visible own window + first BrowserView created")
-        navigate(base+"/redirect")
+        navigate(base+"/redirect",mouse=True)
+        result["passed"].append("actual native address mouse focus + Return dispatch")
         wait(lambda:requests["/redirect"]>0,"submitted address never reached loopback HTTP")
         wait(lambda:requests["/one"]>0,"loopback redirect was not followed")
         wait(lambda:seen("one"),"redirect arrived but renderer JS did not execute")
         wait(lambda:title("Fixture one"),"renderer JS ran but title did not commit to native window")
         result["passed"].append("HTTP redirect + rendered JS + native title")
+        # Independent acceptance: mouse navigation cannot masquerade as a
+        # passed Ctrl+L. Require the exact shortcut to route AND focus.
+        focus_address_shortcut()
+        result["passed"].append("Ctrl+L independently routed and focused native address")
         result["sandbox"]=wait(lambda:sandbox_status(proc.pid),"renderer did not positively demonstrate additional sandbox filters")
         result["passed"].append("sandbox evidence from own renderer")
         key("ctrl+t");wait(lambda:title("2/2"),"new second tab missing")
@@ -255,16 +303,19 @@ with tempfile.TemporaryDirectory(prefix="chrome-rust-native-") as tmp:
                 if shutil.which("import"):
                     subprocess.run(["import","-window",wid,str(a.evidence/"failed-window.png")],
                                    check=False,timeout=8,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                elif shutil.which("xwd"):
+                    subprocess.run(["xwd","-id",wid,"-silent","-out",str(a.evidence/"failed-window.xwd")],
+                                   check=False,timeout=8,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             except (OSError,subprocess.SubprocessError):pass
         if proc is not None:
             failure["exit_code_before_cleanup"]=proc.poll()
             child_states=[]
             for pid in children(proc.pid):
                 try:
-                    argv=Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+                    argv,comm,renderer=process_role(pid)
                     role=next((x.decode(errors="replace") for x in argv if x.startswith(b"--type=")),"child")
                     info=fields(pid)
-                    child_states.append({"role":role,**{k:info.get(k,"").strip() for k in ("State","Seccomp","Seccomp_filters","NoNewPrivs")}})
+                    child_states.append({"role":role,"comm":comm,"renderer_identity":renderer,**{k:info.get(k,"").strip() for k in ("State","Seccomp","Seccomp_filters","NoNewPrivs")}})
                 except (OSError,ProcessLookupError):pass
             failure["child_states"]=child_states
         try:

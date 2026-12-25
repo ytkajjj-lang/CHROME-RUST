@@ -178,11 +178,24 @@ mod linux {
     }
     // Opt-in diagnostics contain event names only: never address text, URLs,
     // titles, page content, request headers, cookies or profile paths.
-    fn event_trace(event: &'static str) {
+    fn trace_enabled() -> bool {
         static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if *ENABLED.get_or_init(|| std::env::var("CHROME_RUST_PREVIEW_TRACE").as_deref() == Ok("1"))
-        {
+        *ENABLED.get_or_init(|| std::env::var("CHROME_RUST_PREVIEW_TRACE").as_deref() == Ok("1"))
+    }
+    fn event_trace(event: &'static str) {
+        if trace_enabled() {
             eprintln!("preview-event {event}");
+        }
+    }
+    fn address_geometry(view: &View) {
+        if trace_enabled() && view.window().is_some() {
+            let r = view.bounds_in_screen();
+            if r.width > 0 && r.height > 0 {
+                eprintln!(
+                    "preview-address-bounds {} {} {} {}",
+                    r.x, r.y, r.width, r.height
+                );
+            }
         }
     }
     fn snapshot_save() {
@@ -667,8 +680,13 @@ mod linux {
         };
         frame.load_url(Some(&cf(&themed_url(id, target))));
         event_trace("address-load");
-        if active && let Some(host) = b.host() {
-            host.set_focus(1);
+        if active {
+            if let Some(view) = ui(|s| s.pages.get(&id).cloned()).flatten() {
+                view.request_focus();
+            }
+            if let Some(host) = b.host() {
+                host.set_focus(1);
+            }
         }
         true
     }
@@ -680,8 +698,11 @@ mod linux {
         impl Task {
             fn execute(&self) {
                 let target = ui(|s| {
+                    if s.browser_ids.get(&self.id)!=Some(&self.browser) {
+                        return None;
+                    }
                     let target = s.pending_addresses.remove(&self.id);
-                    if s.close_busy() || s.browser_ids.get(&self.id)!=Some(&self.browser) {
+                    if s.close_busy() {
                         return None;
                     }
                     Some((s.pages.get(&self.id)?.clone(), target?))
@@ -692,25 +713,111 @@ mod linux {
             }
         }
     }
+    const MOD_SHIFT: u32 = sys::cef_event_flags_t::CEF_EVENTFLAG_SHIFT_DOWN.0 as u32;
+    const MOD_CTRL: u32 = sys::cef_event_flags_t::CEF_EVENTFLAG_CONTROL_DOWN.0 as u32;
+    const MOD_ALT: u32 = sys::cef_event_flags_t::CEF_EVENTFLAG_ALT_DOWN.0 as u32;
+    const MOD_OTHER: u32 = sys::cef_event_flags_t::CEF_EVENTFLAG_COMMAND_DOWN.0 as u32
+        | sys::cef_event_flags_t::CEF_EVENTFLAG_ALTGR_DOWN.0 as u32;
+    const REPEAT: u32 = sys::cef_event_flags_t::CEF_EVENTFLAG_IS_REPEAT.0 as u32;
+    fn shortcut(key: i32, modifiers: u32, kind: KeyEventType, busy: bool) -> Option<i32> {
+        if !matches!(kind, KeyEventType::RAWKEYDOWN | KeyEventType::KEYDOWN) {
+            return None;
+        }
+        let mods = modifiers & (MOD_SHIFT | MOD_CTRL | MOD_ALT | MOD_OTHER);
+        match (key, mods) {
+            (27, 0) if busy => Some(STAY),
+            (13, MOD_CTRL) if busy => Some(LEAVE),
+            (13, 0) if busy => Some(GUARDED_ENTER),
+            (76, MOD_CTRL) => Some(ADDRESS),
+            (84, MOD_CTRL) => Some(NEW),
+            (87, MOD_CTRL) => Some(CLOSE),
+            (9, MOD_CTRL) => Some(CYCLE),
+            (9, m) if m == MOD_CTRL | MOD_SHIFT => Some(PREV_TAB),
+            (82, MOD_CTRL) => Some(RELOAD),
+            (37, MOD_ALT) => Some(BACK),
+            (39, MOD_ALT) => Some(NEXT),
+            (81, MOD_CTRL) => Some(EXIT),
+            _ => None,
+        }
+    }
+    wrap_task! {
+        struct ShortcutTask { command: i32 }
+        impl Task {
+            fn execute(&self) {
+                action(self.command);
+            }
+        }
+    }
+    fn handle_shortcut(key: i32, modifiers: u32, kind: KeyEventType, route: &'static str) -> i32 {
+        let busy = ui(|s| s.close_busy()).unwrap_or(true);
+        let Some(command) = shortcut(key, modifiers, kind, busy) else {
+            return 0;
+        };
+        event_trace(route);
+        if command == ADDRESS {
+            event_trace("address-shortcut");
+        }
+        // Keep CEF input callbacks simple: complete potentially reentrant
+        // window/tab operations after this keyboard dispatch unwinds.
+        if modifiers & REPEAT != 0 || command == GUARDED_ENTER {
+            return 1;
+        }
+        post_task(ThreadId::UI, Some(&mut ShortcutTask::new(command)))
+    }
     fn address_key(f: &Textfield, key: i32, modifiers: u32, kind: KeyEventType) -> i32 {
         if !matches!(kind, KeyEventType::RAWKEYDOWN | KeyEventType::KEYDOWN) {
             return 0;
         }
-        if ui(|s| s.close_busy()).unwrap_or(true) {
-            if key == 27 {
-                action(STAY);
-            } else if key == 13
-                && modifiers & (sys::cef_event_flags_t::CEF_EVENTFLAG_CONTROL_DOWN.0 as u32) != 0
-            {
-                action(LEAVE);
-            }
+        if handle_shortcut(key, modifiers, kind, "shortcut-textfield") != 0 {
             return 1;
         }
-        if key == 13 {
+        if ui(|s| s.close_busy()).unwrap_or(true) {
+            return 1;
+        }
+        if key == 13 && modifiers & (MOD_SHIFT | MOD_CTRL | MOD_ALT | MOD_OTHER) == 0 {
             submit(&CefString::from(&f.text()).to_string());
             return 1;
         }
         0
+    }
+    fn browser_shortcut(
+        id: u64,
+        browser: &Browser,
+        key: i32,
+        modifiers: u32,
+        kind: KeyEventType,
+        route: &'static str,
+    ) -> i32 {
+        if ui(|s| {
+            s.model.active_id() == id && s.browser_ids.get(&id) == Some(&browser.identifier())
+        }) != Some(true)
+        {
+            return 0;
+        }
+        handle_shortcut(key, modifiers, kind, route)
+    }
+    // CEF 158 dispatches its portable InputHandler first. If unhandled it
+    // calls the legacy KeyboardHandler, before handing input to the renderer.
+    // Handle only exact chrome shortcuts; ordinary page keys stay with CEF.
+    wrap_input_handler! {
+        struct PageInput { id: u64 }
+        impl InputHandler {
+            fn on_pre_keyboard_event(&self, b: Option<&mut Browser>, e: Option<&KeyboardInputEvent>, _ctx: Option<&InputEventContext>, _is_shortcut: Option<&mut i32>) -> i32 {
+                if let (Some(b),Some(e))=(b,e) {
+                    browser_shortcut(self.id,b,e.windows_key_code,e.modifiers,e.type_,"shortcut-browser-portable")
+                } else {0}
+            }
+        }
+    }
+    wrap_keyboard_handler! {
+        struct PageKeyboard { id: u64 }
+        impl KeyboardHandler {
+            fn on_pre_key_event(&self, b: Option<&mut Browser>, e: Option<&KeyEvent>, _os: Option<&mut sys::XEvent>, _is_shortcut: Option<&mut i32>) -> i32 {
+                if let (Some(b),Some(e))=(b,e) {
+                    browser_shortcut(self.id,b,e.windows_key_code,e.modifiers,e.type_,"shortcut-browser-legacy")
+                } else {0}
+            }
+        }
     }
     wrap_textfield_delegate! {
 
@@ -724,6 +831,14 @@ mod linux {
             }
             fn on_focus(&self, _view: Option<&mut View>) {
                 event_trace("address-ready");
+            }
+            fn on_blur(&self, _view: Option<&mut View>) {
+                event_trace("address-blur");
+            }
+            fn on_layout_changed(&self, view: Option<&mut View>, _bounds: Option<&Rect>) {
+                if let Some(view)=view {
+                    address_geometry(view);
+                }
             }
         }
         impl TextfieldDelegate {
@@ -1117,6 +1232,12 @@ mod linux {
             id: u64,
         }
         impl Client {
+            fn input_handler(&self) -> Option<InputHandler> {
+                Some(PageInput::new(self.id))
+            }
+            fn keyboard_handler(&self) -> Option<KeyboardHandler> {
+                Some(PageKeyboard::new(self.id))
+            }
             fn jsdialog_handler(&self) -> Option<JsdialogHandler> {
                 Some(ConfirmClose::new(self.id))
             }
@@ -1214,6 +1335,7 @@ mod linux {
                 let palette = theme();
                 bar.set_background_color(argb(palette.toolbar().colorref()));
                 tabs.set_background_color(argb(palette.toolbar().colorref()));
+                field.set_focusable(1);
                 field.set_placeholder_text(Some(&cf("Адрес или поиск (Ctrl+L)")));
                 let mut address = View::from(&field);
                 bar.add_child_view(Some(&mut address));
@@ -1248,9 +1370,37 @@ mod linux {
                 }
                 w.show();
                 w.activate();
+                w.layout();
+                if let Some(field) = ui(|s| s.field.clone()).flatten() {
+                    address_geometry(&View::from(&field));
+                }
                 event_trace("window-shown");
             }
+            fn on_keyboard_event(&self, _window: Option<&mut Window>, e: Option<&KeyboardInputEvent>) -> i32 {
+                if let Some(e)=e {
+                    handle_shortcut(e.windows_key_code,e.modifiers,e.type_,"shortcut-window-portable")
+                } else {0}
+            }
+            fn on_key_event(&self, _window: Option<&mut Window>, e: Option<&KeyEvent>) -> i32 {
+                if let Some(e)=e {
+                    handle_shortcut(e.windows_key_code,e.modifiers,e.type_,"shortcut-window-legacy")
+                } else {0}
+            }
+            fn on_window_activation_changed(&self, window: Option<&mut Window>, active: i32) {
+                event_trace(if active!=0 {"window-activated"} else {"window-deactivated"});
+                if active!=0 && let Some(window)=window {
+                    // Views may have been laid out before native activation.
+                    window.layout();
+                    if let Some(field)=ui(|s| s.field.clone()).flatten() {
+                        address_geometry(&View::from(&field));
+                    }
+                }
+            }
             fn on_accelerator(&self, _unused39: Option<&mut Window>, id: i32) -> i32 {
+                event_trace("shortcut-window-accelerator");
+                if id == ADDRESS {
+                    event_trace("address-shortcut");
+                }
                 if id == GUARDED_ENTER {
                     // Plain Return is never an implicit answer, even if the
                     // field lost focus when the pending close disabled it.
@@ -1431,6 +1581,24 @@ mod linux {
             os::unix::fs::PermissionsExt,
             time::{SystemTime, UNIX_EPOCH},
         };
+        #[test]
+        fn exact_shortcuts_do_not_steal_normal_page_input() {
+            let raw = KeyEventType::RAWKEYDOWN;
+            assert_eq!(shortcut(76, MOD_CTRL, raw, false), Some(ADDRESS));
+            assert_eq!(shortcut(76, 0, raw, false), None);
+            assert_eq!(shortcut(76, MOD_CTRL | MOD_ALT, raw, false), None);
+            assert_eq!(shortcut(76, MOD_CTRL | MOD_OTHER, raw, false), None);
+            assert_eq!(shortcut(76, MOD_CTRL, KeyEventType::KEYUP, false), None);
+            assert_eq!(
+                shortcut(9, MOD_CTRL | MOD_SHIFT, raw, false),
+                Some(PREV_TAB)
+            );
+            assert_eq!(shortcut(65, MOD_CTRL, raw, false), None);
+            assert_eq!(shortcut(13, 0, raw, false), None);
+            assert_eq!(shortcut(13, 0, raw, true), Some(GUARDED_ENTER));
+            assert_eq!(shortcut(13, MOD_CTRL, raw, true), Some(LEAVE));
+            assert_eq!(shortcut(27, 0, raw, true), Some(STAY));
+        }
         #[test]
         fn tab_close_requires_approved_matching_browser_and_keeps_other_tabs() {
             let mut model = Model::default();
