@@ -144,8 +144,22 @@ impl Window {
         if get_text(ex) != ex_label {
             set_text(ex, ex_label);
         }
-        s.set_button_visual(ad, "AD");
-        s.set_button_visual(ex, "EX");
+        s.set_button_visual(
+            ad,
+            if enabled {
+                "Блокировка рекламы: вкл."
+            } else {
+                "Блокировка рекламы: выкл."
+            },
+        );
+        s.set_button_visual(
+            ex,
+            if excepted {
+                "Исключение сайта: вкл."
+            } else {
+                "Исключение сайта: выкл."
+            },
+        );
         if s.hover.get() == ad || s.hover.get() == ex {
             s.render_status();
         }
@@ -198,10 +212,12 @@ impl Window {
         self.state.address_dirty.set(false);
     }
     pub fn set_status(&self, value: &str) {
-        self.state.status_base.replace(value.to_owned());
-        self.state
-            .action_until
-            .set(Some(Instant::now() + feedback::ACTION_HOLD));
+        let now = Instant::now();
+        let next = feedback::deadline(value, now);
+        if feedback::replace(self.state.action_until.get(), next, now) {
+            self.state.status_base.replace(value.to_owned());
+            self.state.action_until.set(next);
+        }
         self.state.render_status();
     }
 }

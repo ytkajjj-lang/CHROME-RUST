@@ -199,18 +199,33 @@ mod linux {
         }
     }
     fn local_view_rect(view: &View) -> Option<Rect> {
-        if view.window().is_none() {
+        // cef-rs 158.1.1's ConvertPointToWindow wrapper passes a copy of
+        // the in/out Point and does not copy the resulting coordinates back.
+        // GetBounds is documented in parent coordinates, so accumulate
+        // those actual values up to (but not including) the owning Window.
+        let window = view.window()?;
+        let mut root = View::from(&window);
+        let mut current = view.clone();
+        let size = current.bounds();
+        if size.width <= 0 || size.height <= 0 {
             return None;
         }
-        let mut origin = Point { x: 0, y: 0 };
-        let r = view.bounds();
-        (r.width > 0 && r.height > 0 && view.convert_point_to_window(Some(&mut origin)) != 0)
-            .then_some(Rect {
-                x: origin.x,
-                y: origin.y,
-                width: r.width,
-                height: r.height,
-            })
+        let (mut x, mut y) = (0_i32, 0_i32);
+        for _ in 0..16 {
+            if current.is_same(Some(&mut root)) != 0 {
+                return Some(Rect {
+                    x,
+                    y,
+                    width: size.width,
+                    height: size.height,
+                });
+            }
+            let r = current.bounds();
+            x = x.checked_add(r.x)?;
+            y = y.checked_add(r.y)?;
+            current = current.parent_view()?;
+        }
+        None
     }
     fn control_geometry(view: &View, action: i32, tab: u64) {
         if trace_enabled()
@@ -1457,6 +1472,10 @@ mod linux {
                 };
                 let col = BoxLayoutSettings {
                     horizontal: 0,
+                    // The generated default is START. A vertical root must
+                    // stretch the row/tab/deck width to the actual client,
+                    // rather than leave the BrowserView's preferred 800 DIP.
+                    cross_axis_alignment: AxisAlignment::STRETCH,
                     ..Default::default()
                 };
                 let Some(root) = w.set_to_box_layout(Some(&col)) else {

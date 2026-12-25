@@ -9,6 +9,7 @@ from pathlib import Path
 import signal
 import shutil
 import ssl
+import struct
 import subprocess
 import tempfile
 import threading
@@ -36,7 +37,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.send_response(302);self.send_header("Location","/one");self.end_headers();return
         if path in ("/one","/two","/guard","/invalid","/opaque"):
             label=path[1:]
-            body=(f"<!doctype html><title>Fixture {label}</title><main id='page' style='font: bold 28px sans-serif; margin:48px'>{label}</main>"
+            body=(f"<!doctype html><title>Fixture {label}</title><main id='page' style='font: bold 28px sans-serif; margin:48px; width:240px; padding:12px; background:#1A4779; color:#fff'>{label}</main>"
                   f"<script>if(document.getElementById('page').textContent==='{label}')fetch('/rendered/{label}/{token}')</script>").encode()
             if label=="one":
                 # Only test-specific, trusted F9 or Ctrl+L. Never collect
@@ -77,6 +78,22 @@ def rect_inside(inner,outer):
     x,y,w,h=inner
     ox,oy,ow,oh=outer
     return w>0 and h>0 and ow>0 and oh>0 and ox<=x and oy<=y and x+w<=ox+ow and y+h<=oy+oh
+def xwd_rgb(image,x,y):
+    # Xvfb uses a 24-bit TrueColor visual. XWD's 25-field header is big
+    # endian; pixel byte order, stride and color-table length are explicit.
+    # Reject unexpected formats rather than guessing that a page is painted.
+    if len(image)<100:raise ValueError("truncated XWD header")
+    h=struct.unpack(">25I",image[:100])
+    if not (h[1]==7 and h[2]==2 and h[3]==24 and h[11] in (24,32)
+            and h[7] in (0,1) and h[14:17]==(0xff0000,0xff00,0xff)
+            and 100<=h[0]<=len(image) and h[20:22]==h[4:6]):
+        raise ValueError("unexpected XWD pixel format")
+    if not (0<=x<h[4] and 0<=y<h[5]):raise ValueError("pixel outside owned XWD viewport")
+    size=h[11]//8
+    offset=h[0]+12*h[19]+y*h[12]+x*size
+    if h[12]<h[4]*size or offset+size>len(image):raise ValueError("truncated XWD pixels")
+    pixel=int.from_bytes(image[offset:offset+size],"little" if h[7]==0 else "big")
+    return ((pixel>>16)&255,(pixel>>8)&255,pixel&255)
 def children(pid):
     todo=[pid];found=set()
     while todo:
@@ -212,12 +229,27 @@ with tempfile.TemporaryDirectory(prefix="chrome-rust-native-") as tmp:
         raw=subprocess.run(["xwininfo","-id",wid],capture_output=True,text=True,
                            check=True,timeout=8,env={**os.environ,"LC_ALL":"C"}).stdout
         return parse_client_geometry(raw)
+    def pointer_position():
+        raw=capture("xdotool","getmouselocation","--shell")
+        coords=dict(v.split("=",1) for v in raw.splitlines() if "=" in v)
+        return int(coords["X"]),int(coords["Y"])
+    def real_click(x,y):
+        # xdotool --sync waits for a movement event, which never comes if
+        # a restored page has the same center as the previous page. Move
+        # only when needed and independently query the actual X11 pointer
+        # position before sending a fresh real button press every time.
+        target=(x,y)
+        if pointer_position()!=target:
+            capture("xdotool","mousemove",str(x),str(y))
+            wait(lambda:pointer_position()==target,"X11 pointer did not move to checked target",4)
+        assert pointer_position()==target,"X11 pointer left checked target before click"
+        capture("xdotool","click","1")
     def click_local(rect):
         ox,oy,ow,oh=client_rect()
         x,y,w,h=rect
         absolute=(ox+x,oy+y,w,h)
         assert rect_inside(absolute,(ox,oy,ow,oh)),f"native control outside owned client: {rect}"
-        capture("xdotool","mousemove","--sync",str(ox+x+w//2),str(oy+y+h//2),"click","1")
+        real_click(ox+x+w//2,oy+y+h//2)
     def controls():
         bounds={}
         for line in current_log().splitlines():
@@ -236,11 +268,29 @@ with tempfile.TemporaryDirectory(prefix="chrome-rust-native-") as tmp:
             tabs=sorted((r for (cmd,tab),r in controls().items() if cmd==0 and tab),key=lambda r:r[0])
             return tabs[index-1] if len(tabs)>=index else None
         click_local(wait(rect,f"missing laid-out native tab {index}",8))
-    def click_page():
+    def click_page(evidence=None):
         def rect():
             rows=re.findall(r"^preview-page-bounds (\d+) (-?\d+) (-?\d+) (\d+) (\d+) drawn=1 focusable=\d+ focus=\d+$",current_log(),re.M)
             return tuple(map(int,rows[-1][1:])) if rows else None
-        click_local(wait(rect,"BrowserView has no positively sized drawn native area",8))
+        area=wait(rect,"BrowserView has no positively sized drawn native area",8)
+        x,y,w,h=area
+        ox,oy,ow,oh=client_rect()
+        assert rect_inside((ox+x,oy+y,w,h),(ox,oy,ow,oh)),"BrowserView outside actual X11 client"
+        assert w>240 and h>110,"BrowserView too small to display fixture's test marker"
+        # Main DOM/JS and title can finish before the compositor presents.
+        # Wait for the own fixture's visible CSS fill at its known in-page
+        # position, not a sleep, injected address, or browser debugging hook.
+        # Sample the solid part of the marker away from text/edges.
+        def painted():
+            shot=subprocess.run(["xwd","-id",wid,"-screen","-silent"],capture_output=True,check=True,timeout=8).stdout
+            if xwd_rgb(shot,x+220,y+70)!=(26,71,121):
+                return False
+            if evidence:
+                (a.evidence/evidence).write_bytes(shot)
+            return True
+        wait(painted,"fixture JavaScript completed but its own visible XWD color marker was not painted",12)
+        result["painted_fixture_clicks"]=result.get("painted_fixture_clicks",0)+1
+        click_local(area)
     def close_window():
         # EWMH/WM_DELETE_WINDOW on only the owned window, never windowkill.
         capture("xdotool","windowclose",wid)
@@ -293,7 +343,7 @@ with tempfile.TemporaryDirectory(prefix="chrome-rust-native-") as tmp:
             return field if rect_inside(field,client) else None
         x,y,w,h=wait(matched_geometry,"native address geometry outside actual X11 client (xwininfo)",8)
         cx,cy=x+w//2,y+h//2
-        capture("xdotool","mousemove","--sync",str(cx),str(cy),"click","1")
+        real_click(cx,cy)
         wait(address_focused,"mouse click did not focus the laid-out native address field",8)
         key("ctrl+a")
     def focus_address_shortcut():
@@ -338,17 +388,10 @@ with tempfile.TemporaryDirectory(prefix="chrome-rust-native-") as tmp:
         wait(lambda:seen("one"),"redirect arrived but renderer JS did not execute")
         wait(lambda:title("Fixture one"),"renderer JS ran but title did not commit to native window")
         result["passed"].append("HTTP redirect + rendered JS + native title")
-        if shutil.which("xwd"):
-            # Only the owned fixture window, after real rendering. Evidence
-            # capture does not replace or satisfy any navigation assertion.
-            try:
-                subprocess.run(["xwd","-id",wid,"-screen","-silent","-out",str(a.evidence/"rendered-fixture.xwd")],
-                               check=False,timeout=8,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-            except (OSError,subprocess.SubprocessError):pass
         # Independent acceptance: mouse navigation cannot masquerade as a
         # passed Ctrl+L. Require the exact shortcut to route AND focus.
         try:
-            click_page()
+            click_page("rendered-fixture.xwd")
             wait(lambda:seen("page-gesture"),"real mouse click did not reach fixture page",8)
             result["passed"].append("trusted mouse gesture reached renderer content")
             key("F9")

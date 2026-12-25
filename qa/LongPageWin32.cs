@@ -195,6 +195,16 @@ public static class ChromeRustQaLongPage {
             throw new InvalidOperationException("Native CEF child no longer fills retained minimized container "+pr.W+"x"+pr.H);
         }finally{SetThreadDpiAwarenessContext(old);}
     }
+    // Actual visible native viewport bottom, not a pure layout calculation.
+    // Status toast is an overlay and must never reserve a footer in the page.
+    public static long[] FooterFree(IntPtr root,uint owner){
+        var old=DpiContext();try{
+            long[] pane=PanePhysical(root,owner);
+            Rect bounds=WindowRect(new IntPtr(pane[0])),client=ClientScreen(root);
+            if(Math.Abs(bounds.Bottom-client.Bottom)>1)throw new InvalidOperationException("CEF viewport reserves a bottom strip: "+bounds.Bottom+" vs root client "+client.Bottom);
+            return new long[]{bounds.Bottom,client.Bottom,pane[2],pane[4]};
+        }finally{SetThreadDpiAwarenessContext(old);}
+    }
     // [active container HWND, page client width/height, root client width/height].
     // Exactly one visible direct tab container with a native widget filling it.
     public static long[] Pane(IntPtr root,uint owner){

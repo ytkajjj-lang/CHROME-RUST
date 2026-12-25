@@ -71,11 +71,10 @@ impl ChildPlacement {
 pub(super) struct ChromeLayout {
     pub nav: [BoxPx; 3],
     pub address: BoxPx,
-    pub tools: [BoxPx; 10],
+    pub tools: [BoxPx; 5],
     pub address_shell: BoxPx,
     pub toolbar: BoxPx,
     pub viewport: BoxPx,
-    pub status: BoxPx,
 }
 
 pub(super) fn chrome_layout(
@@ -90,7 +89,7 @@ pub(super) fn chrome_layout(
     let mut result = ChromeLayout {
         nav: [BoxPx::default(); 3],
         address: BoxPx::default(),
-        tools: [BoxPx::default(); 10],
+        tools: [BoxPx::default(); 5],
         address_shell: BoxPx::default(),
         toolbar: BoxPx::default(),
         viewport: BoxPx {
@@ -99,20 +98,19 @@ pub(super) fn chrome_layout(
             w: width,
             h: height,
         },
-        status: BoxPx::default(),
     };
     if full {
         return result;
     }
     // One four-DIP grid: 8 outer gutter, 4 adjacent gap, 8 group breaks.
     // Wide windows give every toolbar control an equal 36-DIP square; compact
-    // windows keep the proven two-line 32-DIP layout and all ten real actions.
+    // windows keep the proven two-line 32-DIP layout and all five real actions.
     let margin = s(8).min(width / 2);
     let inner = (width - 2 * margin).max(0);
     let gap = s(4).min(inner / 16);
     let group_gap = s(8).min(inner / 12);
-    let tool_gaps = 7 * gap + 2 * group_gap;
-    let narrow = inner < 13 * s(36) + 2 * gap + 2 * group_gap + tool_gaps + s(174);
+    let tool_gaps = 3 * gap + group_gap;
+    let narrow = inner < 8 * s(36) + 2 * gap + 2 * group_gap + tool_gaps + s(174);
     let nominal = s(if narrow { 32 } else { 36 }).max(1);
     let nav_budget = if narrow {
         (inner - s(90).min(inner / 2) - 2 * gap - group_gap).max(0)
@@ -128,11 +126,11 @@ pub(super) fn chrome_layout(
         x += nav_w + if i == 2 { group_gap } else { gap };
     }
     let tool_w = if narrow {
-        nominal.min((inner - tool_gaps).max(0) / 10)
+        nominal.min((inner - tool_gaps).max(0) / 5)
     } else {
         nominal
     };
-    let tool_total = 10 * tool_w + tool_gaps;
+    let tool_total = 5 * tool_w + tool_gaps;
     let tool_left = (width - margin - tool_total).max(margin);
     let address_end = if narrow {
         width - margin
@@ -156,7 +154,7 @@ pub(super) fn chrome_layout(
     let mut tx = tool_left;
     for (i, r) in result.tools.iter_mut().enumerate() {
         *r = BoxPx::clipped(tx, tools_y, tool_w, bh, width, height);
-        tx += tool_w + if i == 3 || i == 6 { group_gap } else { gap };
+        tx += tool_w + if i == 3 { group_gap } else { gap };
     }
     let top = (if narrow { s(112) } else { s(80) }).min(height);
     let toolbar_top = s(36).min(top);
@@ -166,7 +164,7 @@ pub(super) fn chrome_layout(
         w: width,
         h: top - toolbar_top,
     };
-    let bottom = (height - s(24)).max(top);
+    let bottom = height;
     let panel_width = if panel {
         s(360).min(width.saturating_mul(55) / 100)
     } else {
@@ -178,15 +176,33 @@ pub(super) fn chrome_layout(
         w: width - panel_width,
         h: bottom - top,
     };
-    result.status = BoxPx::clipped(
-        margin,
-        (height - s(20)).max(top),
-        (width - 2 * margin).max(0),
-        s(18),
-        width,
-        height,
-    );
     result
+}
+
+/// Transient native feedback occupies a small rectangle inside the real page
+/// viewport but never reserves height or changes browser/scroll geometry.
+pub(super) fn feedback_width(view: BoxPx, dpi: u32) -> i32 {
+    let margin = scale(dpi, 12);
+    scale(dpi, 400).min((view.w - 2 * margin).max(0))
+}
+pub(super) fn feedback_box(view: BoxPx, dpi: u32, measured_text_px: i32) -> BoxPx {
+    let s = |n| scale(dpi, n);
+    let margin = s(12);
+    let w = feedback_width(view, dpi);
+    let room = (view.h - 2 * margin).max(0);
+    if w < s(100) || room < s(40) {
+        return BoxPx::default();
+    }
+    let grid = s(4).max(1);
+    let h = ((measured_text_px.max(0).min(s(112)) + 2 * margin + grid - 1) / grid * grid)
+        .clamp(s(40), s(112))
+        .min(room);
+    BoxPx {
+        x: view.x + view.w - margin - w,
+        y: view.y + margin,
+        w,
+        h,
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -224,7 +240,6 @@ impl TabLayout {
 pub(super) struct CaptionFrame {
     pub buttons: [BoxPx; 3], // minimize, maximize/restore, close
     pub drag: BoxPx,
-    pub brand: BoxPx,
     pub tab_right: i32,
 }
 pub(super) fn caption_frame(width: i32, height: i32, dpi: u32) -> CaptionFrame {
@@ -244,29 +259,14 @@ pub(super) fn caption_frame(width: i32, height: i32, dpi: u32) -> CaptionFrame {
     let drag_w = s(32).min((button_left - margin - gap).max(0));
     let drag_x = (button_left - gap - drag_w).max(margin);
     let drag = BoxPx::clipped(drag_x, 0, drag_w, s(36), width, height);
-    let brand = if width >= s(900) {
-        let w = s(120).min((drag_x - margin - gap).max(0));
-        BoxPx::clipped(
-            (drag_x - gap - w).max(margin),
-            s(4),
-            w,
-            s(32),
-            width,
-            height,
-        )
-    } else {
-        BoxPx::default()
-    };
-    let tab_right = (if brand.usable() { brand.x } else { drag_x } - gap).max(margin);
+    // No decorative wordmark reserves tab space. Keep only the real
+    // window buttons and guaranteed native drag interval.
+    let tab_right = (drag_x - gap).max(margin);
     CaptionFrame {
         buttons,
         drag,
-        brand,
         tab_right,
     }
-}
-pub(super) fn tab_brand(width: i32, height: i32, dpi: u32) -> BoxPx {
-    caption_frame(width, height, dpi).brand
 }
 fn contains(r: BoxPx, x: i32, y: i32) -> bool {
     r.usable() && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
@@ -504,9 +504,9 @@ pub(super) fn panel_frame(view: BoxPx, width: i32, dpi: u32) -> PanelFrame {
 }
 /// Inset one-pixel separators bisect the actual group gaps; they can never
 /// overlap a native hitbox, even at noninteger DPI scales.
-pub(super) fn tool_separators(chrome: ChromeLayout, dpi: u32) -> [BoxPx; 2] {
+pub(super) fn tool_separators(chrome: ChromeLayout, dpi: u32) -> [BoxPx; 1] {
     let s = |n| scale(dpi, n);
-    [3, 6].map(|i| {
+    [3].map(|i| {
         let a = chrome.tools[i];
         let b = chrome.tools[i + 1];
         let gap = (b.x - a.x - a.w).max(0);

@@ -43,7 +43,6 @@ const ID_BACK: usize = 12;
 const ID_FORWARD: usize = 13;
 const ID_REFRESH: usize = 14;
 const ID_NEW: usize = 15;
-const ID_CLOSE: usize = 16;
 const ID_MARK: usize = 17;
 const ID_BOOKMARKS: usize = 18;
 const ID_DOWNLOADS: usize = 19;
@@ -63,6 +62,7 @@ const ID_HISTORY_CLEAR: usize = 32;
 const ID_HISTORY_INFO: usize = 33;
 const GPU_MENU_COMMAND: usize = 0x1f00;
 const SETTINGS_MENU_COMMAND: usize = 0x1f10;
+const FULLSCREEN_MENU_COMMAND: usize = 0x1f20;
 const ID_SETTINGS_CHECK: usize = 34;
 const ID_SETTINGS_AUTO: usize = 35;
 const ID_SETTINGS_RELEASE: usize = 36;
@@ -301,6 +301,13 @@ impl Window {
                     0,
                     SETTINGS_MENU_COMMAND,
                     wide("Настройки…\tCtrl+,").as_ptr(),
+                );
+                InsertMenuW(
+                    menu,
+                    0xf060,
+                    0,
+                    FULLSCREEN_MENU_COMMAND,
+                    wide("Полноэкранный режим\tF11").as_ptr(),
                 );
             }
             SetTimer(window, 1, 500, NULL);

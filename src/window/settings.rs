@@ -106,7 +106,7 @@ const THEME_ACTION_ROWS: [Row; 3] = [
     Row::Button(ID_THEME_CANCEL),
     Row::Pair(ID_THEME_IMPORT, ID_THEME_EXPORT),
 ];
-const UPDATE_ROWS: [Row; 10] = [
+const UPDATE_ROWS: [Row; 12] = [
     Row::Text(ID_SETTINGS_UPDATES, 64),
     Row::Button(ID_SETTINGS_CHECK),
     Row::Button(ID_SETTINGS_AUTO),
@@ -114,6 +114,8 @@ const UPDATE_ROWS: [Row; 10] = [
     Row::Button(ID_SETTINGS_RELEASE),
     Row::Button(ID_SETTINGS_GPU),
     Row::Text(ID_SETTINGS_RESOURCES, 26),
+    Row::Button(ID_UNLOAD),
+    Row::Button(ID_FULL),
     Row::Text(ID_SETTINGS_BALANCED, 76),
     Row::Text(ID_SETTINGS_GAMING, 66),
     Row::Text(ID_SETTINGS_LOW_MEMORY, 86),
@@ -127,8 +129,10 @@ const SEARCH_ROWS: [Row; 7] = [
     Row::Button(ID_SEARCH_APPLY),
     Row::Text(ID_SEARCH_HELP, 112),
 ];
-const PRIVACY_ROWS: [Row; 6] = [
+const PRIVACY_ROWS: [Row; 8] = [
     Row::Text(ID_SECURITY_INFO, 64),
+    Row::Button(ID_ADBLOCK),
+    Row::Button(ID_EXCEPTION),
     Row::Button(ID_SECURITY_PAGE),
     Row::Button(ID_SECURITY_COOKIES),
     Row::Button(ID_SECURITY_CACHE),
@@ -168,6 +172,10 @@ fn settings_ids() -> impl Iterator<Item = usize> {
         ID_SETTINGS_LOW_MEMORY,
         ID_SETTINGS_RESOURCES,
         ID_SETTINGS_GAMING,
+        ID_ADBLOCK,
+        ID_EXCEPTION,
+        ID_UNLOAD,
+        ID_FULL,
     ]
     .into_iter()
     .chain(ID_CATEGORY_UPDATES..=ID_SECURITY_HELP)
@@ -183,6 +191,10 @@ pub(super) fn button_role(id: usize) -> Option<visual::Role> {
         | ID_SETTINGS_RELEASE
         | ID_SETTINGS_GPU
         | ID_SEARCH_DDG
+        | ID_ADBLOCK
+        | ID_EXCEPTION
+        | ID_UNLOAD
+        | ID_FULL
         | ID_SECURITY_PAGE..=ID_SECURITY_DEVTOOLS => Role::PanelLabel,
         _ => return None,
     })
@@ -227,6 +239,30 @@ impl State {
     }
     pub(super) fn init_settings(&self) -> Result<()> {
         for (id, caption, display, action) in [
+            (
+                ID_ADBLOCK,
+                "Блокировка рекламы: выключена",
+                "Блокировка рекламы: выкл.",
+                Command::ToggleAdBlock,
+            ),
+            (
+                ID_EXCEPTION,
+                "Исключение для текущего сайта: выключено",
+                "Исключение сайта: выкл.",
+                Command::ToggleSiteException,
+            ),
+            (
+                ID_UNLOAD,
+                "Выгрузить активную вкладку",
+                "Выгрузить активную вкладку…",
+                Command::UnloadActive,
+            ),
+            (
+                ID_FULL,
+                "Полноэкранный режим (F11)",
+                "Полноэкранный режим (F11)",
+                Command::ToggleFullscreen,
+            ),
             (
                 ID_SETTINGS_CHECK,
                 "Проверить новую beta браузера",
@@ -490,7 +526,7 @@ impl State {
             .map(|id| self.h(id))
             .collect()
     }
-    fn text_metrics(&self, id: usize, width: i32, max_dip: i32) -> i32 {
+    pub(super) fn text_metrics(&self, id: usize, width: i32, max_dip: i32) -> i32 {
         use windows::Win32::Graphics::Gdi::{GetDC, ReleaseDC};
         let text = get_text(self.h(id));
         let dpi = self.dpi.get();

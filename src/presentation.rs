@@ -970,24 +970,56 @@ pub(crate) mod brand {
 
 #[cfg(any(windows, test))]
 pub(crate) mod feedback {
-    //! A real action result outranks passive hover hints for a short visible interval.
+    //! Only meaningful action/error messages can show transient native chrome.
+    //! Ordinary idle/loading and passive hover never create a permanent bar.
     use std::time::{Duration, Instant};
-    pub(crate) const ACTION_HOLD: Duration = Duration::from_millis(2500);
-    pub(crate) fn hint_allowed(until: Option<Instant>, now: Instant) -> bool {
-        until.is_none_or(|deadline| now >= deadline)
+    pub(crate) const ACTION_HOLD: Duration = Duration::from_secs(5);
+    pub(crate) fn deadline(message: &str, now: Instant) -> Option<Instant> {
+        let text = message.trim();
+        (!text.is_empty() && !matches!(text, "Готово" | "Готово." | "Загрузка…" | "Загрузка..."))
+            .then_some(now + ACTION_HOLD)
+    }
+    pub(crate) fn visible(until: Option<Instant>, now: Instant) -> bool {
+        until.is_some_and(|end| now < end)
+    }
+    /// Idle navigation reports must not erase a still-visible action or warning.
+    pub(crate) fn replace(current: Option<Instant>, next: Option<Instant>, now: Instant) -> bool {
+        next.is_some() || !visible(current, now)
     }
     #[cfg(test)]
     mod tests {
         use super::*;
         #[test]
-        fn feedback_wins_then_hover_resumes() {
+        fn navigation_idle_does_not_replace_active_warning() {
             let now = Instant::now();
-            assert!(hint_allowed(None, now));
-            let end = now + ACTION_HOLD;
-            assert!(!hint_allowed(Some(end), now));
-            assert!(!hint_allowed(Some(end), end - Duration::from_millis(1)));
-            assert!(hint_allowed(Some(end), end));
-            assert!(hint_allowed(Some(end), end + Duration::from_secs(1)));
+            let warning = deadline("Нужен адрес HTTPS", now);
+            let later = now + Duration::from_secs(2);
+            assert!(!replace(warning, deadline("Готово.", later), later));
+            assert!(!replace(warning, deadline("Загрузка…", later), later));
+            assert!(replace(warning, deadline("Ошибка перехода", later), later));
+            assert!(replace(warning, None, now + ACTION_HOLD));
+            assert!(replace(None, None, now));
+        }
+        #[test]
+        fn feedback_appears_only_for_meaningful_actions_and_expires() {
+            let now = Instant::now();
+            for idle in ["", "Готово", "Готово.", " Загрузка… ", "Загрузка..."]
+            {
+                assert_eq!(deadline(idle, now), None);
+                assert!(!visible(deadline(idle, now), now));
+            }
+            for action in [
+                "Ошибка перехода",
+                "Закладка добавлена.",
+                "Загрузка завершена",
+                "Нужен адрес HTTPS",
+            ] {
+                let until = deadline(action, now);
+                assert_eq!(until, Some(now + ACTION_HOLD));
+                assert!(visible(until, now));
+                assert!(visible(until, now + ACTION_HOLD - Duration::from_millis(1)));
+                assert!(!visible(until, now + ACTION_HOLD));
+            }
         }
     }
 }

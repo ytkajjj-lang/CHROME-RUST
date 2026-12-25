@@ -54,6 +54,7 @@ pub(super) const WS_CLIPCHILDREN: u32 = 0x02000000;
 pub(super) const WS_CLIPSIBLINGS: u32 = 0x04000000;
 pub(super) const WS_POPUP: u32 = 0x80000000;
 pub(super) const BS_OWNERDRAW: u32 = 0x0b;
+pub(super) const SS_OWNERDRAW: u32 = 0x0d;
 pub(super) const ES_AUTOHSCROLL: u32 = 0x80;
 pub(super) const SWP_NOSIZE: u32 = 1;
 pub(super) const SWP_NOMOVE: u32 = 2;
@@ -181,6 +182,7 @@ unsafe extern "system" {
     #[cfg_attr(target_pointer_width = "32", link_name = "GetWindowLongW")]
     pub(super) fn GetWindowLongPtrW(hwnd: Handle, index: i32) -> isize;
     pub(super) fn GetParent(hwnd: Handle) -> Handle;
+    pub(super) fn GetTopWindow(hwnd: Handle) -> Handle;
     pub(super) fn GetSystemMenu(hwnd: Handle, revert: i32) -> Handle;
     pub(super) fn InsertMenuW(
         menu: Handle,

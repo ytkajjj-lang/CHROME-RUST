@@ -67,6 +67,11 @@ pub(super) unsafe extern "system" fn child_proc(
         let Some(state) = get_state(GetParent(hwnd)) else {
             return CallWindowProcW(orig, hwnd, msg, w, l);
         };
+        // A solid, passive feedback surface must never steal a click or focus.
+        // HTTRANSPARENT is input hit testing, not visual window transparency.
+        if hwnd == state.h(ID_STATUS) && msg == WM_NCHITTEST {
+            return -1;
+        }
         let is_edit = hwnd == state.h(ID_EDIT);
         let is_text_edit = is_edit || state.settings_is_edit(hwnd);
         if is_edit && (msg == WM_SETFOCUS || msg == WM_KILLFOCUS) {
@@ -272,6 +277,10 @@ pub(super) unsafe extern "system" fn window_proc(
             }
             WM_SYSCOMMAND if w & 0xfff0 == SETTINGS_MENU_COMMAND => {
                 state.emit(Command::ToggleSettings);
+                0
+            }
+            WM_SYSCOMMAND if w & 0xfff0 == FULLSCREEN_MENU_COMMAND => {
+                state.emit(Command::ToggleFullscreen);
                 0
             }
             WM_SYSCOMMAND if w & 0xfff0 == GPU_MENU_COMMAND => {

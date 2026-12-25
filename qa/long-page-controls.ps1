@@ -111,7 +111,7 @@ try {
     Wait-Until 'restored' {-not [ChromeRustQaLongPage]::Minimized($root,$owner)};$a=Capture 'a' $a $true $true $false
     $step='return second document';[ChromeRustQaWin32]::SelectTab($root,$owner,'Fixture Long B');$b=Capture 'b' $b $true $true $false
     foreach($which in @('a','b')){if(@(Rows|Where-Object {$_.route -eq "/long-page-$which" -and $_.method -eq 'GET' -and $_.status -eq 200 -and $_.completed -eq $true}).Count -ne 1){throw 'Unexpected document reload.'}}
-    $step='close second and return first';[ChromeRustQaWin32]::ClickStatic($root,$owner,16);$a=Capture 'a' $a $true $true $false
+    $step='close second and return first';[ChromeRustQaWin32]::CloseFixtureTab($root,$owner,'Fixture Long B');$a=Capture 'a' $a $true $true $false
     $step='restore original fixture for normal close';$before=@(Rows|Where-Object {$_.route -eq '/render-ready' -and $_.completed -eq $true}).Count;[ChromeRustQaWin32]::Navigate($root,$owner,"$base/one")
     Wait-Until $step {([ChromeRustQaWin32]::Address($root,$owner) -eq "$base/one") -and @((Rows)|Where-Object {$_.route -eq '/render-ready' -and $_.status -eq 204 -and $_.completed -eq $true}).Count -gt $before -and [ChromeRustQaWin32]::TitleCount($root,$owner,'Fixture One') -eq 1}
     [pscustomobject]@{status='PASS';steps=$steps.ToArray();note='Two actual owned CEF documents; control/viewport/state proof, not pixel or GPU performance. Smoke must additionally complete normal exit and persistence.'}|ConvertTo-Json -Depth 6|Set-Content -LiteralPath $result -Encoding utf8

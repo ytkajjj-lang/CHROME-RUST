@@ -73,20 +73,16 @@ fn icon_for(id: usize, role: Role, maximized: bool) -> Option<Icon> {
         ID_FORWARD => Icon::Forward,
         ID_REFRESH => Icon::Refresh,
         ID_NEW => Icon::Plus,
-        ID_CLOSE | ID_PANEL_CLOSE => Icon::Close,
+        ID_PANEL_CLOSE => Icon::Close,
         ID_MARK => Icon::Star,
         ID_BOOKMARKS => Icon::Bookmarks,
         ID_DOWNLOADS => Icon::Downloads,
-        ID_FULL => Icon::Fullscreen,
         ID_TAB_PREV | ID_BOOKMARK_PAGE_PREV => Icon::Previous,
         ID_TAB_NEXT | ID_BOOKMARK_PAGE_NEXT => Icon::Next,
         ID_PANEL_UP => Icon::Up,
         ID_PANEL_DOWN => Icon::Down,
         ID_HISTORY => Icon::History,
         ID_SETTINGS_GEAR => Icon::Gear,
-        ID_ADBLOCK => Icon::Shield,
-        ID_EXCEPTION => Icon::Exception,
-        ID_UNLOAD => Icon::Sleep,
         _ => return None,
     })
 }
@@ -160,30 +156,6 @@ impl State {
         }
         let palette = self.palette.get();
         let geometry = self.geometry();
-        let brand = layout::tab_brand(client.right, client.bottom, self.dpi.get());
-        if brand.usable() {
-            let mut r = bounds(brand);
-            let seam = self.scale(2).max(1);
-            let inset = self.scale(8).min(brand.h / 2);
-            fill_color(
-                dc,
-                &RECT {
-                    left: r.left,
-                    top: r.top + inset,
-                    right: r.left + seam,
-                    bottom: r.bottom - inset,
-                },
-                palette.accent().colorref(),
-            );
-            r.left = (r.left + self.scale(8)).min(r.right);
-            unsafe {
-                SetBkMode(dc, 1);
-                SetTextColor(dc, palette.secondary().colorref());
-                SelectObject(dc, self.font_for_control(ID_PANEL_HEADER));
-                let mut title = wide("C · RUST");
-                DrawTextW(dc, title.as_mut_ptr(), -1, &mut r, 1 | 4 | 0x20 | 0x800);
-            }
-        }
         let toolbar = bounds(geometry.toolbar);
         fill_color(dc, &toolbar, palette.toolbar().colorref());
         for sep in layout::tool_separators(geometry, self.dpi.get()) {
@@ -198,16 +170,6 @@ impl State {
                 top: view.top - seam,
                 right: client.right,
                 bottom: view.top,
-            },
-            palette.divider().colorref(),
-        );
-        fill_color(
-            dc,
-            &RECT {
-                left: 0,
-                top: view.bottom,
-                right: client.right,
-                bottom: (view.bottom + seam).min(client.bottom),
             },
             palette.divider().colorref(),
         );
@@ -242,8 +204,65 @@ impl State {
             RestoreDC(dc, saved);
         }
     }
+    fn paint_feedback(&self, item: &DrawItem) {
+        let saved = unsafe { SaveDC(item.dc) };
+        if saved == 0 {
+            unsafe {
+                FillRect(item.dc, &item.rect, self.bg.get());
+            };
+            return;
+        }
+        let p = self.palette.get();
+        // Entire actual child surface is opaque. GDI transparent text mode
+        // leaves this solid fill intact; no window alpha or layered UI.
+        fill_color(item.dc, &item.rect, p.control().colorref());
+        rounded(
+            item.dc,
+            &item.rect,
+            self.scale(8),
+            Some(p.control().colorref()),
+            p.divider().colorref(),
+        );
+        let mut r = inset(item.rect, self.scale(12));
+        if drawable(&r) {
+            let stripe = self.scale(2).max(1);
+            let edge = self
+                .scale(6)
+                .min((item.rect.right - item.rect.left).max(0) / 4);
+            fill_color(
+                item.dc,
+                &RECT {
+                    left: item.rect.left + edge,
+                    top: r.top,
+                    right: item.rect.left + edge + stripe,
+                    bottom: r.bottom,
+                },
+                p.accent().colorref(),
+            );
+            unsafe {
+                SelectObject(item.dc, self.font());
+                SetBkMode(item.dc, 1);
+                SetTextColor(item.dc, p.text().colorref());
+                let mut text = wide(&get_text(item.hwnd));
+                DrawTextW(
+                    item.dc,
+                    text.as_mut_ptr(),
+                    -1,
+                    &mut r,
+                    0x10 | 0x800 | 0x8000,
+                );
+            }
+        }
+        unsafe {
+            RestoreDC(item.dc, saved);
+        }
+    }
     pub(super) fn paint_button(&self, item: &DrawItem) {
         let id = item.id as usize;
+        if id == ID_STATUS {
+            self.paint_feedback(item);
+            return;
+        }
         // Copy UI metadata before GDI/Win32 calls; native callbacks may re-enter.
         let (selected, display, tab_role) = {
             let controls = self.controls.borrow();

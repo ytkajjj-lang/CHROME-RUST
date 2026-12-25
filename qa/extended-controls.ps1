@@ -146,7 +146,7 @@ try {
     $step = 'close active second tab returns to first'
     # Download-only navigation can temporarily leave a pending address; select the known second tab.
     [ChromeRustQaWin32]::SelectTab($root,$owner,'Fixture Two')
-    [ChromeRustQaWin32]::ClickStatic($root,$owner,16)
+    [ChromeRustQaWin32]::CloseFixtureTab($root,$owner,'Fixture Two')
     Wait-Until $step {
         (Address-Is ($base + '/one')) -and
         [ChromeRustQaWin32]::TitleCount($root,$owner,'Fixture One') -eq 1 -and

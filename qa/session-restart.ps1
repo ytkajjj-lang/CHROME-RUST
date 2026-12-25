@@ -91,11 +91,17 @@ try {
     $beforeTwo = Completed '/two'
     [ChromeRustQaWin32]::Navigate($root,$owner,($base + '/two'))
     Wait-Until $Browser 'two loaded' { (Completed '/two') -gt $beforeTwo -and [ChromeRustQaWin32]::TitleCount($root,$owner,'Fixture Two') -eq 1 -and [ChromeRustQaWin32]::Address($root,$owner) -eq ($base + '/two') }
-    if ([ChromeRustQaWin32]::StateControlText($root,$owner,20) -ne 'Блокировка рекламы: выключена' -or [ChromeRustQaWin32]::StateControlText($root,$owner,25) -ne 'Исключение для текущего сайта: выключено') { throw 'Expected fresh disabled blocker and no exception.' }
     [ChromeRustQaWin32]::ClickStateControl($root,$owner,17)
+    [ChromeRustQaWin32]::ToggleSettingsPanel($root,$owner)
+    Wait-Until $Browser 'owned Settings' { [ChromeRustQaWin32]::SettingsPanelOpen($root,$owner) }
+    [ChromeRustQaWin32]::OpenPrivacyCategory($root,$owner)
+    Wait-Until $Browser 'relocated privacy filter controls' { [ChromeRustQaWin32]::PrivacyCategoryReady($root,$owner) -and [ChromeRustQaWin32]::RevealSettingsRow($root,$owner,20,$false) -and [ChromeRustQaWin32]::RevealSettingsRow($root,$owner,25,$true) }
+    if ([ChromeRustQaWin32]::StateControlText($root,$owner,20) -ne 'Блокировка рекламы: выключена' -or [ChromeRustQaWin32]::StateControlText($root,$owner,25) -ne 'Исключение для текущего сайта: выключено') { throw 'Expected fresh disabled blocker and no exception.' }
     [ChromeRustQaWin32]::ClickStateControl($root,$owner,20)
     [ChromeRustQaWin32]::ClickStateControl($root,$owner,25)
     Wait-Until $Browser 'settings changed' { [ChromeRustQaWin32]::StateControlText($root,$owner,20) -eq 'Блокировка рекламы: включена' -and [ChromeRustQaWin32]::StateControlText($root,$owner,25) -eq 'Исключение для текущего сайта: включено' }
+    [ChromeRustQaWin32]::ToggleSettingsPanel($root,$owner)
+    Wait-Until $Browser 'Settings closed' { ![ChromeRustQaWin32]::SettingsPanelOpen($root,$owner) }
     Pass-Step $step
 
     $step = 'normal exit preserves active second tab and fixture bookmark/settings'
@@ -122,7 +128,13 @@ try {
     Pass-Step $step
 
     $step = 'restored preferences and bookmark visible in native controls'
+    [ChromeRustQaWin32]::ToggleSettingsPanel($newRoot,$newOwner)
+    Wait-Until $restart 'restored owned Settings' { [ChromeRustQaWin32]::SettingsPanelOpen($newRoot,$newOwner) }
+    [ChromeRustQaWin32]::OpenPrivacyCategory($newRoot,$newOwner)
+    Wait-Until $restart 'restored relocated privacy filter controls' { [ChromeRustQaWin32]::PrivacyCategoryReady($newRoot,$newOwner) -and [ChromeRustQaWin32]::RevealSettingsRow($newRoot,$newOwner,20,$false) -and [ChromeRustQaWin32]::RevealSettingsRow($newRoot,$newOwner,25,$true) }
     if ([ChromeRustQaWin32]::StateControlText($newRoot,$newOwner,20) -ne 'Блокировка рекламы: включена' -or [ChromeRustQaWin32]::StateControlText($newRoot,$newOwner,25) -ne 'Исключение для текущего сайта: включено') { throw 'Restored filter/exception caption mismatch.' }
+    [ChromeRustQaWin32]::ToggleSettingsPanel($newRoot,$newOwner)
+    Wait-Until $restart 'restored Settings closed' { ![ChromeRustQaWin32]::SettingsPanelOpen($newRoot,$newOwner) }
     [ChromeRustQaWin32]::ClickStateControl($newRoot,$newOwner,18)
     Wait-Until $restart 'bookmark panel populated' { [ChromeRustQaWin32]::TitleCount($newRoot,$newOwner,'Fixture Two') -eq 2 -and [ChromeRustQaWin32]::DynamicButtonCount($newRoot,$newOwner) -eq 5 }
     [ChromeRustQaWin32]::ClickStateControl($newRoot,$newOwner,18)

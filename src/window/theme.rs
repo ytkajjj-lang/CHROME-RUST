@@ -107,30 +107,50 @@ impl State {
         }
     }
     pub(super) fn render_status(&self) {
-        let hovered = self.hover.get();
-        let action_visible = !feedback::hint_allowed(self.action_until.get(), Instant::now());
-        let hint = if action_visible || hovered.is_null() {
-            None
-        } else if hovered == self.h(ID_EDIT) {
-            Some("Введите адрес сайта или запрос · Ctrl+L".to_owned())
-        } else {
-            let known = self.controls.borrow().values().any(|c| c.hwnd == hovered);
-            if known
-                && hovered != self.h(ID_STATUS)
-                && hovered != self.h(ID_PANEL_HEADER)
-                && hovered != self.h(ID_HISTORY_INFO)
-            {
-                Some(get_text(hovered))
-            } else {
-                None
-            }
-        };
-        let text = hint
-            .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| self.status_base.borrow().clone());
         let h = self.h(ID_STATUS);
+        if h.is_null() {
+            return;
+        }
+        // The owned STATIC keeps the latest genuine action result/idle text
+        // for accessibility and fixture QA even when its visual toast expires.
+        // Hover never replaces this message or generates a visible toast.
+        let text = self.status_base.borrow().clone();
         if get_text(h) != text {
             set_text(h, &text);
+        }
+        self.place_feedback(self.geometry().viewport);
+    }
+    pub(super) fn place_feedback(&self, view: layout::BoxPx) {
+        let h = self.h(ID_STATUS);
+        if h.is_null() {
+            return;
+        }
+        let visible = !self.full.get()
+            && feedback::visible(self.action_until.get(), Instant::now())
+            && unsafe { IsIconic(self.hwnd.get()) } == 0;
+        if !visible {
+            self.place_box(h, Default::default(), false);
+            return;
+        }
+        let width = layout::feedback_width(view, self.dpi.get());
+        let measured = self.text_metrics(ID_STATUS, (width - 2 * self.scale(12)).max(0), 112);
+        let target = layout::feedback_box(view, self.dpi.get(), measured);
+        self.place_box(h, target, target.usable());
+        // Only raise the passive native child among its own host siblings,
+        // never the host window itself. Existing CEF child dimensions and
+        // focus remain untouched. Unchanged z-order needs no Win32 write.
+        if target.usable() && unsafe { GetTopWindow(self.hwnd.get()) } != h {
+            unsafe {
+                SetWindowPos(
+                    h,
+                    NULL,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
         }
     }
     pub(super) fn expire_status_hint(&self) {
@@ -168,7 +188,6 @@ impl State {
                 }
                 InvalidateRect(hwnd, ptr::null(), 0);
             }
-            self.render_status();
         }
     }
     pub(super) fn clear_hover(&self, hwnd: Handle) {
@@ -177,7 +196,6 @@ impl State {
             unsafe {
                 InvalidateRect(hwnd, ptr::null(), 0);
             }
-            self.render_status();
         }
     }
 }

@@ -94,12 +94,15 @@ function Close-Privacy([System.Diagnostics.Process]$Process,[IntPtr]$Window) {
 function Privacy-Action([System.Diagnostics.Process]$Process,[IntPtr]$Window,[string]$Kind,[bool]$Confirm) {
     $procOwner=[uint32]$Process.Id
     Open-Privacy $Process $Window
+    $row=if($Kind -eq 'cookies'){94}else{95}
+    Wait-Until $Process 'actual visible native privacy action' { [ChromeRustQaWin32]::RevealSettingsRow($Window,$procOwner,$row,$true) }
     [ChromeRustQaWin32]::PostPrivacyAction($Window,$procOwner,$Kind)
     Wait-Until $Process 'exact native consent dialog' { [ChromeRustQaWin32]::ConfirmOwnedPrivacy($Window,$procOwner,$Kind,$Confirm) }
     Wait-Until $Process 'consent dialog closed' { [ChromeRustQaWin32]::PrivacyModalClosed($Window,$procOwner) }
     if ($Confirm) {
         Wait-Until $Process 'actual CEF callback completion' {
             $text=[ChromeRustQaWin32]::SecurityStatus($Window,$procOwner)
+            if(![ChromeRustQaWin32]::StatusVisible($Window,$procOwner)){return $false}
             if ($Kind -eq 'cookies') {
                 # At least our synthetic cookie must have been deleted, and the
                 # backing-store flush callback must be acknowledged.
@@ -189,15 +192,17 @@ try {
 
     $step='committed HTTP origin diagnostic and neutral 404 diagnostic are distinct'
     Navigate-Local $Browser $rootA '/one' '/render-ready'
-    Wait-Until $Browser 'successful navigation callback' { [ChromeRustQaWin32]::SecurityStatus($rootA,$ownerA) -eq 'Готово.' }
+    Wait-Until $Browser 'successful navigation callback' { [ChromeRustQaWin32]::IdleStatusHidden($rootA,$ownerA) }
     Open-Privacy $Browser $rootA
+    Wait-Until $Browser 'actual visible local connection diagnostic control' { [ChromeRustQaWin32]::RevealSettingsRow($rootA,$ownerA,93,$true) }
     [ChromeRustQaWin32]::PostPrivacyAction($rootA,$ownerA,'connection')
     Wait-Until $Browser 'exact fixture origin and plaintext HTTP diagnostic' { [ChromeRustQaWin32]::DismissConnectionDiagnostic($rootA,$ownerA,($base+'/one'),$false) }
     Wait-Until $Browser 'connection dialog closed' { [ChromeRustQaWin32]::PrivacyModalClosed($rootA,$ownerA) }
     Close-Privacy $Browser $rootA
     Navigate-Local $Browser $rootA '/history-error' '/history-error-ready' 404
-    Wait-Until $Browser '404 renderer completion' { [ChromeRustQaWin32]::SecurityStatus($rootA,$ownerA) -eq 'Готово.' }
+    Wait-Until $Browser '404 renderer completion' { [ChromeRustQaWin32]::IdleStatusHidden($rootA,$ownerA) }
     Open-Privacy $Browser $rootA
+    Wait-Until $Browser 'actual visible local connection diagnostic control' { [ChromeRustQaWin32]::RevealSettingsRow($rootA,$ownerA,93,$true) }
     [ChromeRustQaWin32]::PostPrivacyAction($rootA,$ownerA,'connection')
     Wait-Until $Browser 'exact neutral connection diagnostic' { [ChromeRustQaWin32]::DismissConnectionDiagnostic($rootA,$ownerA,($base+'/history-error'),$true) }
     Wait-Until $Browser 'neutral dialog closed' { [ChromeRustQaWin32]::PrivacyModalClosed($rootA,$ownerA) }
@@ -207,11 +212,12 @@ try {
     $step='ordinary local DevTools CEF association and shutdown while inspector remains open'
     Navigate-Local $Browser $rootA '/one' '/render-ready'
     Open-Privacy $Browser $rootA
+    Wait-Until $Browser 'actual visible local DevTools control' { [ChromeRustQaWin32]::RevealSettingsRow($rootA,$ownerA,96,$true) }
     [ChromeRustQaWin32]::PostPrivacyAction($rootA,$ownerA,'devtools')
     # The app only publishes this status after the pinned UI-thread ShowDevTools
     # call returns HasDevTools and the dedicated InspectorLife registered the
     # exact opener's auxiliary browser. Mere request dispatch is not a pass.
-    Wait-Until $Browser 'CEF confirmed actual associated local DevTools' { [ChromeRustQaWin32]::SecurityStatus($rootA,$ownerA) -eq 'CEF подтвердил локальный DevTools текущей вкладки.' }
+    Wait-Until $Browser 'CEF confirmed actual associated local DevTools' { [ChromeRustQaWin32]::SecurityStatus($rootA,$ownerA) -eq 'CEF подтвердил локальный DevTools текущей вкладки.' -and [ChromeRustQaWin32]::StatusVisible($rootA,$ownerA) }
     $devtoolsOutcome='NOT_PROVEN';$end=(Get-Date).AddSeconds(2)
     while ((Get-Date) -lt $end) {
         $inspector=[ChromeRustQaWin32]::FindFixtureDevTools($rootA,$ownerA,($base+'/one'))

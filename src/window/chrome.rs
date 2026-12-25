@@ -264,19 +264,14 @@ impl State {
             ID_BOOKMARKS,
             ID_DOWNLOADS,
             ID_HISTORY,
-            ID_ADBLOCK,
-            ID_EXCEPTION,
-            ID_UNLOAD,
-            ID_FULL,
-            ID_CLOSE,
             ID_SETTINGS_GEAR,
         ];
         for (id, r) in right.into_iter().zip(layout.tools) {
             self.place_box(self.h(id), r, !full);
         }
-        self.place_box(self.h(ID_STATUS), layout.status, !full);
         let viewport = layout.viewport;
         self.layout_active_surface(viewport);
+        self.place_feedback(viewport);
         let view = RECT {
             left: viewport.x,
             top: viewport.y,
@@ -411,7 +406,7 @@ impl State {
                 wide("Введите адрес или запрос").as_ptr() as isize,
             );
         }
-        self.create(ID_STATUS, "STATIC", "Готово", 0, None)?;
+        self.create(ID_STATUS, "STATIC", "Готово", SS_OWNERDRAW, None)?;
         self.create(ID_PANEL_HEADER, "STATIC", "", 0, None)?;
         self.create(ID_HISTORY_INFO, "STATIC", "", 0, None)?;
         for (id, label, glyph, command) in [
@@ -419,12 +414,6 @@ impl State {
             (ID_FORWARD, "Вперёд (Alt+→)", "→", Some(Command::Forward)),
             (ID_REFRESH, "Обновить (Ctrl+R)", "↻", Some(Command::Reload)),
             (ID_NEW, "Новая вкладка (Ctrl+T)", "+", Some(Command::NewTab)),
-            (
-                ID_CLOSE,
-                "Закрыть активную вкладку (Ctrl+W)",
-                "×",
-                Some(Command::CloseActive),
-            ),
             (
                 ID_MARK,
                 "Добавить или убрать закладку (Ctrl+D)",
@@ -460,30 +449,6 @@ impl State {
                 "Очистить всю историю",
                 "Очистить",
                 Some(Command::ClearHistory),
-            ),
-            (
-                ID_ADBLOCK,
-                "Блокировка рекламы",
-                "AD",
-                Some(Command::ToggleAdBlock),
-            ),
-            (
-                ID_EXCEPTION,
-                "Исключение для текущего сайта",
-                "EX",
-                Some(Command::ToggleSiteException),
-            ),
-            (
-                ID_UNLOAD,
-                "Выгрузить активную вкладку",
-                "Zz",
-                Some(Command::UnloadActive),
-            ),
-            (
-                ID_FULL,
-                "Полноэкранный режим (F11)",
-                "□",
-                Some(Command::ToggleFullscreen),
             ),
             (ID_PANEL_CLOSE, "Закрыть боковую панель", "×", None),
             (

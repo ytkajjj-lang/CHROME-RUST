@@ -166,7 +166,7 @@ try {
             'Локальные и сетевые файловые пути заблокированы.'
         }
         [ChromeRustQaWin32]::AttemptDeniedFixtureAddress($root,$owner,$kind,$qa)
-        Wait-Until $step { [ChromeRustQaWin32]::SecurityStatus($root,$owner) -eq $expected }
+        Wait-Until $step { [ChromeRustQaWin32]::SecurityStatus($root,$owner) -eq $expected -and [ChromeRustQaWin32]::StatusVisible($root,$owner) }
         # The edit may retain the rejected typed input, but the committed
         # document and native tab must remain the same. A trusted local button
         # emits a fresh receipt from the original renderer after the rejection.
@@ -174,7 +174,8 @@ try {
         Invoke-OwnedFixture 'verify'
         Wait-Until 'original renderer still active after address rejection' {(Event-Count 'verify' 'after') -gt $before}
         Assert-LocalState $false
-        Pass-Step $step @{explicit_rejection=$true;original_renderer_receipt=$true;committed_http_unchanged=$true}
+        Wait-Until 'meaningful rejection toast expires without clearing owned base text' { ![ChromeRustQaWin32]::StatusVisible($root,$owner) -and [ChromeRustQaWin32]::SecurityStatus($root,$owner) -eq $expected }
+        Pass-Step $step @{explicit_rejection=$true;rejection_toast_visible=$true;toast_expired=$true;original_renderer_receipt=$true;committed_http_unchanged=$true}
     }
 
     $step='neutral renderer blob clears old site address and is not restored'

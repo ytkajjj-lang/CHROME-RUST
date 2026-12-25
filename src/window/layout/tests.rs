@@ -40,7 +40,11 @@ fn desktop_and_narrow_toolbar_never_overlaps_or_leaves_bounds() {
                             disjoint(item, other);
                         }
                     }
-                    inside(p.status, w, h);
+                    assert_eq!(
+                        p.viewport.y + p.viewport.h,
+                        h,
+                        "no reserved footer at {w}x{h}/{dpi}"
+                    );
                 }
             }
         }
@@ -308,7 +312,7 @@ fn actual_placement_planner_suppresses_redundant_native_writes() {
 }
 
 #[test]
-fn native_desktop_geometry_has_aligned_hitboxes_panel_edges_and_wordmark() {
+fn native_desktop_geometry_has_aligned_hitboxes_panel_edges_and_caption() {
     // Exact client coordinate systems, not synthetic GPU or desktop captures.
     for (width, height) in [(1004, 700), (1920, 1080)] {
         let dpi = 96;
@@ -343,17 +347,17 @@ fn native_desktop_geometry_has_aligned_hitboxes_panel_edges_and_wordmark() {
         }
         assert_eq!(frame.divider.x, frame.content.x);
         assert_eq!(frame.divider.w, frame.content.w);
-        let brand = tab_brand(width, height, dpi);
-        assert!(brand.usable());
+        let caption = caption_frame(width, height, dpi);
+        assert_eq!(caption.tab_right, caption.drag.x - scale(dpi, 4));
         for count in [1, 3, 20, 256] {
             let tabs = tab_layout(width, height, dpi, count, count - 1);
-            disjoint(brand, tabs.new_tab);
-            disjoint(brand, tabs.previous);
-            disjoint(brand, tabs.next);
+            disjoint(caption.drag, tabs.new_tab);
+            disjoint(caption.drag, tabs.previous);
+            disjoint(caption.drag, tabs.next);
             for i in tabs.start..tabs.start + tabs.count {
                 let (a, b) = tabs.tab(i).unwrap();
-                disjoint(brand, a);
-                disjoint(brand, b);
+                disjoint(caption.drag, a);
+                disjoint(caption.drag, b);
                 assert_eq!(a.y, tabs.new_tab.y);
                 assert_eq!(b.y, tabs.new_tab.y);
             }
@@ -389,9 +393,6 @@ fn compact_and_mixed_dpi_panel_header_and_group_gutters_never_overlap() {
                     disjoint(sep, tool);
                 }
             }
-            if dip < 900 {
-                assert!(!tab_brand(width, height, dpi).usable());
-            }
         }
     }
 }
@@ -414,13 +415,13 @@ fn actual_caption_buttons_and_drag_gap_share_one_tab_row_at_all_supported_scales
             let frame = caption_frame(w, h, dpi);
             assert_eq!(frame.buttons[2].x + frame.buttons[2].w, w - scale(dpi, 8));
             assert_eq!(frame.drag.w, scale(dpi, 32));
+            assert_eq!(frame.tab_right, frame.drag.x - scale(dpi, 4));
             assert!(frame.drag.x + frame.drag.w <= frame.buttons[0].x);
             for (i, &r) in frame.buttons.iter().enumerate() {
                 inside(r, w, h);
                 assert_eq!((r.w, r.h), (scale(dpi, 44), scale(dpi, 32)));
                 assert_eq!(r.y, scale(dpi, 4));
                 disjoint(r, frame.drag);
-                disjoint(r, frame.brand);
                 for &other in &frame.buttons[i + 1..] {
                     disjoint(r, other);
                 }
@@ -461,17 +462,6 @@ fn actual_caption_buttons_and_drag_gap_share_one_tab_row_at_all_supported_scales
                     frame.drag.x + frame.drag.w / 2,
                     frame.drag.y + frame.drag.h / 2
                 ));
-                if frame.brand.usable() {
-                    assert!(caption_drag_point(
-                        w,
-                        h,
-                        dpi,
-                        count,
-                        active,
-                        frame.brand.x + frame.brand.w / 2,
-                        frame.brand.y + frame.brand.h / 2
-                    ));
-                }
                 assert!(!caption_drag_point(
                     w,
                     h,
@@ -546,4 +536,48 @@ fn minimized_icon_geometry_never_becomes_a_real_engine_viewport() {
     assert!(!surface_layout_allowed(false, BoxPx { w: 0, ..normal }));
     assert!(!surface_layout_allowed(false, BoxPx { h: 0, ..normal }));
     assert!(surface_layout_allowed(false, normal));
+}
+
+#[test]
+fn five_tools_and_full_height_page_with_or_without_temporary_feedback() {
+    for dpi in [96, 120, 144, 168, 192, 240] {
+        for (dip_w, dip_h) in [(420, 370), (854, 480), (1004, 700), (1920, 1080)] {
+            let (w, h) = (scale(dpi, dip_w), scale(dpi, dip_h));
+            for panel in [false, true] {
+                let c = chrome_layout(w, h, dpi, false, panel);
+                assert_eq!(c.tools.len(), 5);
+                assert_eq!(c.viewport.y + c.viewport.h, h);
+                assert!(c.tools.iter().all(|r| r.usable()));
+                // Toast is genuine overlay: it stays inside the page viewport,
+                // never reserves a footer, never overlaps toolbar controls or panel.
+                for measured in [scale(dpi, 16), scale(dpi, 48), scale(dpi, 180)] {
+                    let toast = feedback_box(c.viewport, dpi, measured);
+                    assert!(toast.usable());
+                    inside(toast, w, h);
+                    assert!(toast.x >= c.viewport.x && toast.y >= c.viewport.y);
+                    assert!(toast.x + toast.w <= c.viewport.x + c.viewport.w);
+                    assert!(toast.y + toast.h <= c.viewport.y + c.viewport.h);
+                    assert!(toast.w <= scale(dpi, 400));
+                    assert!(toast.h <= scale(dpi, 112));
+                    for r in c.nav.into_iter().chain(c.tools).chain([c.address_shell]) {
+                        disjoint(toast, r);
+                    }
+                    assert_eq!(c.viewport, chrome_layout(w, h, dpi, false, panel).viewport);
+                }
+            }
+        }
+    }
+    assert!(
+        !feedback_box(
+            BoxPx {
+                x: 0,
+                y: 0,
+                w: 50,
+                h: 50
+            },
+            96,
+            16
+        )
+        .usable()
+    );
 }

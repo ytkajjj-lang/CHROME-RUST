@@ -169,13 +169,20 @@ public static class ChromeRustQaWin32
         } else throw new InvalidOperationException("Only inert security fixture markers allowed");
         EnterOwnedAddress(root,owner,input);
     }
-    public static string SecurityStatus(IntPtr root,uint owner) {
+    static IntPtr StatusControl(IntPtr root,uint owner) {
         CheckHost(root,owner);
         IntPtr child=GetDlgItem(root,11);
-        if(!Owned(child,owner)||GetParent(child)!=root||
-           !ClassName(child).Equals("STATIC",StringComparison.OrdinalIgnoreCase)||!IsWindowVisible(child))
-            throw new InvalidOperationException("Expected visible owned status text");
-        return ReadText(child);
+        if(!Owned(child,owner)||GetParent(child)!=root||GetDlgCtrlID(child)!=11||
+           !ClassName(child).Equals("STATIC",StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Expected exact owned status STATIC");
+        return child;
+    }
+    public static string SecurityStatus(IntPtr root,uint owner) { return ReadText(StatusControl(root,owner)); }
+    public static bool StatusVisible(IntPtr root,uint owner) { return IsWindowVisible(StatusControl(root,owner)); }
+    public static bool IdleStatusHidden(IntPtr root,uint owner) {
+        IntPtr child=StatusControl(root,owner);
+        string text=ReadText(child);
+        return !IsWindowVisible(child)&&(text=="Готово."||text=="Готово");
     }
     delegate bool OwnedWindowEnum(IntPtr hwnd,IntPtr data);
     [DllImport("user32.dll")] static extern bool EnumWindows(OwnedWindowEnum fn,IntPtr data);
@@ -208,10 +215,10 @@ public static class ChromeRustQaWin32
         IntPtr category=GetDlgItem(root,51);
         CheckChild(root,owner,category,"BUTTON");
         if(ReadText(category)!="Раздел Защита (выбран)") return false;
-        IntPtr child=GetDlgItem(root,94);
-        return Owned(child,owner)&&GetParent(child)==root&&IsWindowVisible(child)&&IsWindowEnabled(child)&&
-            ClassName(child).Equals("BUTTON",StringComparison.OrdinalIgnoreCase)&&
-            ReadText(child)=="Удалить файлы cookies этого браузера (с подтверждением)";
+        // The extra first privacy rows may place cookie/cache/DevTools below
+        // the fold. Each actual action must be revealed and verified separately.
+        IntPtr child=ExactButton(root,owner,94);
+        return KnownRowLabel(94,ReadText(child));
     }
     public static void PostPrivacyAction(IntPtr root,uint owner,string kind) {
         if(!PrivacyCategoryReady(root,owner)) throw new InvalidOperationException("Privacy category not ready");
@@ -378,8 +385,8 @@ public static class ChromeRustQaWin32
     }
     public static void ClickStatic(IntPtr root, uint owner, int id)
     {
-        if (id != 15 && id != 16 && id != 19)
-            throw new InvalidOperationException("Only New Tab, Close Active and Downloads controls allowed");
+        if (id != 15 && id != 19)
+            throw new InvalidOperationException("Only New Tab and Downloads static controls allowed");
         CheckHost(root, owner);
         IntPtr child = GetDlgItem(root, id);
         CheckChild(root, owner, child, "BUTTON");
@@ -387,8 +394,13 @@ public static class ChromeRustQaWin32
     }
     static IntPtr StateControl(IntPtr root, uint owner, int id)
     {
-        if (id != 17 && id != 18 && id != 20 && id != 25)
-            throw new InvalidOperationException("Only bookmark/panel/filter/exception fixture controls allowed");
+        if (id == 20 || id == 25) {
+            IntPtr moved=MovedSettingsControl(root,owner,id);
+            CheckChild(root,owner,moved,"BUTTON");
+            return moved;
+        }
+        if (id != 17 && id != 18)
+            throw new InvalidOperationException("Only bookmark/panel/exact moved filter fixture controls allowed");
         CheckHost(root, owner);
         IntPtr child = GetDlgItem(root, id);
         CheckChild(root, owner, child, "BUTTON");
@@ -416,6 +428,76 @@ public static class ChromeRustQaWin32
         if(ReadText(child)!="Настройки (Ctrl+,)")
             throw new InvalidOperationException("Unexpected settings toolbar caption");
         Send(child,BmClick,0,IntPtr.Zero);
+    }
+    static IntPtr ExactButton(IntPtr root,uint owner,int id) {
+        CheckHost(root,owner);
+        IntPtr child=GetDlgItem(root,id);
+        if(!Owned(child,owner)||GetParent(child)!=root||GetDlgCtrlID(child)!=id||!ClassName(child).Equals("BUTTON",StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Unexpected exact owned native button ID "+id);
+        return child;
+    }
+    static bool SettingsCategory(IntPtr root,uint owner,int id,string label) {
+        if(!SettingsPanelOpen(root,owner))return false;
+        IntPtr c=ExactButton(root,owner,id);
+        return IsWindowVisible(c)&&IsWindowEnabled(c)&&ReadText(c)==label+" (выбран)";
+    }
+    static bool KnownRowLabel(int id,string caption) {
+        switch(id) {
+            case 20:return caption=="Блокировка рекламы: включена"||caption=="Блокировка рекламы: выключена";
+            case 25:return caption=="Исключение для текущего сайта: включено"||caption=="Исключение для текущего сайта: выключено";
+            case 21:return caption=="Выгрузить активную вкладку";
+            case 22:return caption=="Полноэкранный режим (F11)";
+            case 93:return caption=="Показать информацию о защите текущей страницы";
+            case 94:return caption=="Удалить файлы cookies этого браузера (с подтверждением)";
+            case 95:return caption=="Очистить HTTP-кэш этого браузера (с подтверждением)";
+            case 96:return caption=="Открыть средства разработчика текущей страницы";
+            default:throw new InvalidOperationException("Only exact relocated resource/privacy fixture controls allowed");
+        }
+    }
+    static IntPtr MovedSettingsControl(IntPtr root,uint owner,int id) {
+        bool resources=id==21||id==22;
+        if(!resources&&id!=20&&id!=25&&(id<93||id>96))throw new InvalidOperationException("Unexpected fixture settings row");
+        if(!SettingsCategory(root,owner,resources?48:51,resources?"Раздел Обновления":"Раздел Защита"))
+            throw new InvalidOperationException("Expected exact selected Settings category for row "+id);
+        IntPtr child=ExactButton(root,owner,id);
+        if(!KnownRowLabel(id,ReadText(child)))throw new InvalidOperationException("Unexpected relocated Settings row label: "+id);
+        return child;
+    }
+    public static void OpenResourceCategory(IntPtr root,uint owner) {
+        if(!SettingsPanelOpen(root,owner))throw new InvalidOperationException("Settings panel is not visible");
+        IntPtr child=ExactButton(root,owner,48);CheckChild(root,owner,child,"BUTTON");
+        string text=ReadText(child);
+        if(text=="Раздел Обновления (выбран)")return;
+        if(text!="Раздел Обновления")throw new InvalidOperationException("Unexpected resource category label");
+        Send(child,BmClick,0,IntPtr.Zero);
+    }
+    // Called in a bounded polling loop; reveal a known row with the real panel
+    // arrow only, never issue BM_CLICK to an offscreen/hidden target.
+    public static bool RevealSettingsRow(IntPtr root,uint owner,int id,bool down) {
+        IntPtr child=MovedSettingsControl(root,owner,id);
+        if(IsWindowVisible(child)&&IsWindowEnabled(child))return true;
+        IntPtr arrow=ExactButton(root,owner,down?29:28);
+        if(!IsWindowVisible(arrow)||!IsWindowEnabled(arrow))throw new InvalidOperationException("Exact fixture row not reachable through owned panel scroll: "+id);
+        CheckChild(root,owner,arrow,"BUTTON");
+        if(ReadText(arrow)!=(down?"Прокрутить панель вниз":"Прокрутить панель вверх"))throw new InvalidOperationException("Unexpected Settings scroll control");
+        Send(arrow,BmClick,0,IntPtr.Zero);
+        return false;
+    }
+    public static void ClickMovedResource(IntPtr root,uint owner,int id) {
+        if(id!=21&&id!=22)throw new InvalidOperationException("Only resource fixture actions allowed");
+        IntPtr child=MovedSettingsControl(root,owner,id);
+        CheckChild(root,owner,child,"BUTTON");
+        Send(child,BmClick,0,IntPtr.Zero);
+    }
+    public static void AssertCleanToolbar(IntPtr root,uint owner) {
+        CheckHost(root,owner);
+        if(SettingsPanelOpen(root,owner))throw new InvalidOperationException("Clean toolbar probe requires closed Settings");
+        foreach(int id in new int[]{17,18,19,30,41})CheckChild(root,owner,ExactButton(root,owner,id),"BUTTON");
+        if(GetDlgItem(root,16)!=IntPtr.Zero)throw new InvalidOperationException("Removed close-active toolbar ID 16 still exists");
+        foreach(int id in new int[]{20,21,22,25}){
+            IntPtr h=ExactButton(root,owner,id);
+            if(IsWindowVisible(h)||!KnownRowLabel(id,ReadText(h)))throw new InvalidOperationException("Relocated toolbar row remains visible or has wrong identity: "+id);
+        }
     }
     static IntPtr SettingsControl(IntPtr root,uint owner,int id,string expectedClass) {
         if(id!=34 && id!=35 && id!=36 && id!=38)
@@ -694,6 +776,21 @@ public static class ChromeRustQaWin32
         if (ReadText(matches[0]) != caption)
             throw new InvalidOperationException("Tab control was recreated before click");
         Send(matches[0], BmClick, 0, IntPtr.Zero);
+    }
+    public static void CloseFixtureTab(IntPtr root,uint owner,string title) {
+        if(title!="Fixture One"&&title!="Fixture Two"&&title!="Fixture Long A"&&title!="Fixture Long B")
+            throw new InvalidOperationException("Only exact fixture tab titles allowed for close");
+        string closeCaption="Закрыть вкладку: "+title;
+        List<IntPtr> matches=new List<IntPtr>();int titles=0;
+        foreach(IntPtr child in DynamicButtons(root,owner)){
+            CheckChild(root,owner,child,"BUTTON");string text=ReadText(child);
+            if(text==title)titles++;
+            if(text==closeCaption)matches.Add(child);
+        }
+        if(titles!=1||matches.Count!=1)throw new InvalidOperationException("Exact fixture tab/title close button absent or ambiguous: "+title);
+        IntPtr close=matches[0];CheckChild(root,owner,close,"BUTTON");
+        if(ReadText(close)!=closeCaption)throw new InvalidOperationException("Fixture close control was recreated before click");
+        Send(close,BmClick,0,IntPtr.Zero);
     }
     public static string DownloadCaption(IntPtr root, uint owner, string filename, string state)
     {

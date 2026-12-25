@@ -372,7 +372,7 @@ try {
 
     $step = 'restore original one-tab smoke state'
     [ChromeRustQaWin32]::SelectTab($root,$owner,'Fixture Two')
-    [ChromeRustQaWin32]::ClickStatic($root,$owner,16)
+    [ChromeRustQaWin32]::CloseFixtureTab($root,$owner,'Fixture Two')
     Wait-Until 'second tab closed' { [ChromeRustQaWin32]::DynamicButtonCount($root,$owner) -eq 2 -and (Address-Is $media.page_url) }
     # The address edit exposes a pending URL immediately. Do not close the
     # browser until the genuine new HTTP response and renderer JS have arrived

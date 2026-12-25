@@ -199,6 +199,38 @@ try {
     if([ChromeRustQaWin32]::Address($root,$owner) -ne ($base+'/one')){throw 'Caption/F11 changed local fixture address.'}
     Pass-Step $step @{caption_hidden=$true;restored=$true}
 
+    $step='clean toolbar, idle status hidden and no reserved viewport footer'
+    [ChromeRustQaWin32]::AssertCleanToolbar($root,$owner)
+    Wait-Until $Browser 'actual hidden idle status' {[ChromeRustQaWin32]::IdleStatusHidden($root,$owner)}
+    $footer=[ChromeRustQaLongPage]::FooterFree($root,$owner)
+    Pass-Step $step @{native_toolbar_ids=@(17,18,19,30,41);removed_close_id=16;hidden_relocated_ids=@(20,21,22,25);idle_status_hidden=$true;viewport_bottom=$footer[0];root_client_bottom=$footer[1]}
+
+    $step='relocated settings resource actions and meaningful toast overlay'
+    $resourceOne=Completed '/one';$resourceReady=Completed '/render-ready' 204
+    Open-Settings $Browser $root $owner
+    [ChromeRustQaWin32]::OpenResourceCategory($root,$owner)
+    Wait-Until $Browser 'actual visible unload resource control' {[ChromeRustQaWin32]::RevealSettingsRow($root,$owner,21,$true)}
+    $toastTimer=[Diagnostics.Stopwatch]::StartNew()
+    [ChromeRustQaWin32]::ClickMovedResource($root,$owner,21)
+    Wait-Until $Browser 'visible last-tab unload protection' {[ChromeRustQaWin32]::StatusVisible($root,$owner) -and [ChromeRustQaWin32]::SecurityStatus($root,$owner) -eq 'Для выгрузки оставьте ещё одну вкладку.'}
+    $toastFooter=[ChromeRustQaLongPage]::FooterFree($root,$owner)
+    Wait-Until $Browser 'resource protection toast expired, base text remains' {![ChromeRustQaWin32]::StatusVisible($root,$owner) -and [ChromeRustQaWin32]::SecurityStatus($root,$owner) -eq 'Для выгрузки оставьте ещё одну вкладку.'}
+    $toastTimer.Stop();$toastMs=$toastTimer.ElapsedMilliseconds
+    if($toastMs -lt 2500 -or $toastMs -gt 10000){throw "Unexpected action toast duration ($toastMs ms)."}
+    Wait-Until $Browser 'actual visible fullscreen resource control' {[ChromeRustQaWin32]::RevealSettingsRow($root,$owner,22,$true)}
+    [ChromeRustQaWin32]::ClickMovedResource($root,$owner,22)
+    Wait-Until $Browser 'resource fullscreen hides native chrome' {
+        if(![ChromeRustQaWin32]::CaptionVisibility($root,$owner,$false) -or [ChromeRustQaLongPage]::AddressVisible($root,$owner)){return $false}
+        try{$pane=[ChromeRustQaLongPage]::Pane($root,$owner);return ($pane[1] -eq $pane[3] -and $pane[2] -eq $pane[4])}catch{return $false}
+    }
+    [ChromeRustQaLongPage]::F11($root,$owner)
+    Wait-Until $Browser 'restored native chrome and fixture' {[ChromeRustQaWin32]::CaptionMatches($root,$owner,$false) -and [ChromeRustQaLongPage]::AddressVisible($root,$owner) -and [ChromeRustQaWin32]::Address($root,$owner) -eq ($base+'/one')}
+    if([ChromeRustQaWin32]::SettingsPanelOpen($root,$owner)){[ChromeRustQaWin32]::ToggleSettingsPanel($root,$owner)}
+    Wait-Until $Browser 'Settings closed after resource actions' {![ChromeRustQaWin32]::SettingsPanelOpen($root,$owner)}
+    [ChromeRustQaWin32]::AssertCleanToolbar($root,$owner)
+    if((Completed '/one') -ne $resourceOne -or (Completed '/render-ready' 204) -ne $resourceReady){throw 'Moved resource actions unexpectedly reloaded the local page.'}
+    Pass-Step $step @{last_tab_protected=$true;toast_visible_then_expired=$true;toast_elapsed_ms=$toastMs;viewport_bottom_while_toast=$toastFooter[0];root_client_bottom_while_toast=$toastFooter[1];real_settings_fullscreen=$true;f11_restored=$true}
+
     $step='default startup update check off with idle status and no verified release action'
     $browserSmall=Capture-View $Browser $root $owner 'native-window-browser.png' $false
     $browserWide=Capture-Wide $Browser $root $owner 'native-window-browser-wide.png' $false
@@ -256,7 +288,7 @@ try {
     Wait-Until $disabledRun 'Google configuration persisted without search' { (Read-Prefs).search_provider -eq 'google' -and [ChromeRustQaWin32]::Beta5EditorText($disabledRoot,$disabledOwner,52) -eq 'Текущий поисковик: www.google.com' }
     [ChromeRustQaWin32]::SetBeta5EditorFixture($disabledRoot,$disabledOwner,57,'http://search.example.org/find?q={query}')
     [ChromeRustQaWin32]::ClickBeta5Editor($disabledRoot,$disabledOwner,58)
-    Wait-Until $disabledRun 'malformed custom template rejected' { [ChromeRustQaWin32]::SecurityStatus($disabledRoot,$disabledOwner) -like 'Нужен адрес HTTPS*' }
+    Wait-Until $disabledRun 'malformed custom template rejected' { [ChromeRustQaWin32]::StatusVisible($disabledRoot,$disabledOwner) -and [ChromeRustQaWin32]::SecurityStatus($disabledRoot,$disabledOwner) -like 'Нужен адрес HTTPS*' }
     if ((Read-Prefs).search_provider -ne 'google') { throw 'Invalid provider changed committed preferences.' }
     [ChromeRustQaWin32]::SetBeta5EditorFixture($disabledRoot,$disabledOwner,57,'https://search.example.org/find?q={query}')
     [ChromeRustQaWin32]::ClickBeta5Editor($disabledRoot,$disabledOwner,58)
@@ -272,12 +304,12 @@ try {
     Wait-Until $disabledRun 'light preset stages RGB' { [ChromeRustQaWin32]::Beta5EditorText($disabledRoot,$disabledOwner,69) -eq '#F5F7FA' }
     [ChromeRustQaWin32]::SetBeta5EditorFixture($disabledRoot,$disabledOwner,69,'#F5F7FA00')
     [ChromeRustQaWin32]::ClickBeta5Editor($disabledRoot,$disabledOwner,64)
-    Wait-Until $disabledRun 'alpha rejected by native apply' { [ChromeRustQaWin32]::SecurityStatus($disabledRoot,$disabledOwner) -like 'Фон: Цвет должен иметь формат*' }
+    Wait-Until $disabledRun 'alpha rejected by native apply' { [ChromeRustQaWin32]::StatusVisible($disabledRoot,$disabledOwner) -and [ChromeRustQaWin32]::SecurityStatus($disabledRoot,$disabledOwner) -like 'Фон: Цвет должен иметь формат*' }
     if ((Read-Prefs).theme.colors.background -ne $original) { throw 'Invalid alpha persisted.' }
     [ChromeRustQaWin32]::ClickBeta5Editor($disabledRoot,$disabledOwner,62)
     Wait-Until $disabledRun 'valid preset restored' { [ChromeRustQaWin32]::Beta5EditorText($disabledRoot,$disabledOwner,69) -eq '#F5F7FA' }
     [ChromeRustQaWin32]::ClickBeta5Editor($disabledRoot,$disabledOwner,63)
-    Wait-Until $disabledRun 'actual preview action' { [ChromeRustQaWin32]::SecurityStatus($disabledRoot,$disabledOwner) -like 'Предпросмотр: изменена только оболочка*' }
+    Wait-Until $disabledRun 'actual preview action' { [ChromeRustQaWin32]::StatusVisible($disabledRoot,$disabledOwner) -and [ChromeRustQaWin32]::SecurityStatus($disabledRoot,$disabledOwner) -like 'Предпросмотр: изменена только оболочка*' }
     if ((Read-Prefs).theme.colors.background -ne $original) { throw 'Preview unexpectedly persisted.' }
     [ChromeRustQaWin32]::ClickBeta5Editor($disabledRoot,$disabledOwner,65)
     Wait-Until $disabledRun 'cancel restores saved RGB in edit' { [ChromeRustQaWin32]::Beta5EditorText($disabledRoot,$disabledOwner,69) -eq $original }
@@ -286,6 +318,7 @@ try {
     [ChromeRustQaWin32]::ClickBeta5Editor($disabledRoot,$disabledOwner,64)
     Wait-Until $disabledRun 'theme apply persisted' { (Read-Prefs).theme.colors.background -eq '#F5F7FA' }
     if ([ChromeRustQaWin32]::Address($disabledRoot,$disabledOwner) -ne ($base+'/one') -or (Completed '/one') -ne $oneBefore -or (Completed '/render-ready' 204) -ne $readyBefore) { throw 'Appearance actions navigated/reloaded the fixture.' }
+    Wait-Until $disabledRun 'theme action toast expired for idle capture' {![ChromeRustQaWin32]::StatusVisible($disabledRoot,$disabledOwner)}
     $appearanceScreenshot=Capture-View $disabledRun $disabledRoot $disabledOwner 'native-window-appearance.png' $true
     $appearanceWide=Capture-Wide $disabledRun $disabledRoot $disabledOwner 'native-window-appearance-wide.png' $true
     [ChromeRustQaWin32]::ToggleSettingsPanel($disabledRoot,$disabledOwner)
