@@ -71,12 +71,12 @@ wrap_life_span_handler! {
         fn on_before_popup(
             &self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>,
             _popup_id: i32, target_url: Option<&CefString>, _target_frame_name: Option<&CefString>,
-            _target_disposition: WindowOpenDisposition, user_gesture: i32,
+            target_disposition: WindowOpenDisposition, user_gesture: i32,
             _popup_features: Option<&PopupFeatures>, _window_info: Option<&mut WindowInfo>,
             _client: Option<&mut Option<Client>>, _settings: Option<&mut BrowserSettings>,
             _extra_info: Option<&mut Option<DictionaryValue>>, _no_javascript_access: Option<&mut i32>,
         ) -> i32 {
-            emit_popup(self.key, target_url, user_gesture);
+            emit_popup(self.key, target_url, user_gesture, target_disposition);
             // No unmanaged native popups or unrequested shell launches.
             1
         }

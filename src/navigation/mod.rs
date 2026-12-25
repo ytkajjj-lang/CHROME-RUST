@@ -1,37 +1,24 @@
-//! Разбор пользовательского ввода адресной строки: URL, поисковый запрос,
-//! локальный файл или запрещённая схема.
+//! Разбор пользовательского ввода адресной строки: сетевой URL, поисковый
+//! запрос или запрещённая схема/файловый путь.
 //!
 //! Правила намеренно не передают неизвестные схемы в системную оболочку:
 //! `mailto:`, `ms-settings:`, `javascript:` и подобные возвращают ошибку,
 //! которая показывается пользователю в браузере.
 
 use std::net::Ipv4Addr;
-use std::path::Path;
-
-use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 use url::Url;
+
+#[cfg(any(windows, test))]
+pub(crate) mod home;
 
 /// Поисковик по умолчанию. Запрос кодируется в UTF-8 (кириллица сохраняется).
 pub const SEARCH_BASE: &str = "https://ya.ru/search/?";
-/// Стартовая страница первого запуска (приоритет ТЗ — YouTube).
-pub const START_URL: &str = "https://www.youtube.com/";
+/// Local offline new tab on first launch; no external site needed to show it.
+pub const START_URL: &str = BLANK_URL;
 /// Внутренняя пустая страница новой вкладки.
 pub const BLANK_URL: &str = "about:blank";
 /// Заголовок новой вкладки.
 pub const NEW_TAB_TITLE: &str = "Новая вкладка";
-
-/// Символы, которые не нужно percent-кодировать в пути файлового URL.
-const FILE_PATH_SET: &AsciiSet = &CONTROLS
-    .add(b' ')
-    .add(b'"')
-    .add(b'<')
-    .add(b'>')
-    .add(b'`')
-    .add(b'#')
-    .add(b'?')
-    .add(b'%')
-    .add(b'{')
-    .add(b'}');
 
 /// Результат разбора строки адресной строки.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,11 +36,11 @@ pub enum InputAction {
 /// Разбирает текст из адресной строки.
 ///
 /// Поддерживаются:
-/// * полные `http://`, `https://`, `file://` и `about:blank`;
+/// * полные `http://`, `https://` и `about:blank`;
 /// * адреса без схемы (`example.com`, `youtube.com/watch?v=...`, `localhost:8080`);
 /// * IPv4-адреса и `[::1]`;
-/// * абсолютные пути Windows (`C:\dir\file.html`, `\\server\share\file`);
-/// * всё остальное с пробелами или без похожего на хост вида — поисковый запрос.
+/// * остальные обычные слова и фразы — поисковый запрос.
+/// * пути к локальным файлам/сетевым папкам отклоняются без поиска.
 ///
 /// Неизвестные схемы отклоняются и никогда не отправляются в ShellExecute.
 pub fn parse_input(input: &str) -> InputAction {
@@ -74,24 +61,10 @@ pub fn parse_input(input: &str) -> InputAction {
         return InputAction::Navigate(BLANK_URL.to_string());
     }
 
-    // Абсолютный путь Windows (C:\..., C:/...).
-    if is_windows_drive_path(trimmed) {
-        return match windows_path_to_url(trimmed) {
-            Some(url) => InputAction::Navigate(url),
-            None => InputAction::Reject {
-                message: format!("Не удалось преобразовать путь в адрес файла: {trimmed}"),
-            },
-        };
-    }
-
-    // UNC-путь (\\server\share\file).
-    if trimmed.starts_with("\\\\") {
-        return match unc_path_to_url(trimmed) {
-            Some(url) => InputAction::Navigate(url),
-            None => InputAction::Reject {
-                message: format!("Некорректный сетевой путь: {trimmed}"),
-            },
-        };
+    // Never turn a local/network file path into a URL or search query. This
+    // includes UNC/protocol-relative forms and Windows drive-relative notation.
+    if looks_like_file_path(trimmed) {
+        return rejected_file_path();
     }
 
     // Явная схема: "scheme:...".
@@ -111,12 +84,7 @@ pub fn parse_input(input: &str) -> InputAction {
                     message: format!("Некорректный адрес: {trimmed}. Проверьте имя сайта и порт."),
                 },
             },
-            "file" => match Url::parse(trimmed) {
-                Ok(url) if url.scheme() == "file" => InputAction::Navigate(url.to_string()),
-                _ => InputAction::Reject {
-                    message: format!("Некорректный путь к файлу: {trimmed}"),
-                },
-            },
+            "file" => rejected_file_path(),
             "about" => InputAction::Reject {
                 message: format!(
                     "Внутренняя страница «{trimmed}» не поддерживается. Доступна только about:blank."
@@ -134,6 +102,12 @@ pub fn parse_input(input: &str) -> InputAction {
     // Похоже ли на адрес без схемы?
     if looks_like_host_without_scheme(trimmed) {
         return parse_host_without_scheme(trimmed);
+    }
+
+    // A slash-separated string without a recognized host is ambiguous with a
+    // local/share path; fail closed rather than send its components to search.
+    if trimmed.contains('/') {
+        return rejected_file_path();
     }
 
     search_action(trimmed)
@@ -172,48 +146,29 @@ fn explicit_scheme(s: &str) -> Option<&str> {
     None
 }
 
-fn is_windows_drive_path(s: &str) -> bool {
+fn looks_like_file_path(s: &str) -> bool {
     let bytes = s.as_bytes();
-    bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && (bytes[2] == b'\\' || bytes[2] == b'/')
+    s.contains('\\')
+        || s.starts_with('/')
+        || s.starts_with("./")
+        || s.starts_with("../")
+        || (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && matches!(bytes[1], b':' | b'|'))
 }
 
-fn windows_path_to_url(path: &str) -> Option<String> {
-    // Url::from_file_path сам корректно кодирует пробелы и кириллицу.
-    if let Ok(url) = Url::from_file_path(Path::new(path)) {
-        return Some(url.to_string());
+fn rejected_file_path() -> InputAction {
+    InputAction::Reject {
+        message: "Локальные и сетевые файловые пути заблокированы.".to_owned(),
     }
-    // Запасной вариант, если путь относительный с точки зрения std или содержит
-    // нестандартные разделители: собираем file:/// вручную.
-    let normalized = path.replace('\\', "/");
-    let encoded = utf8_percent_encode(&normalized, FILE_PATH_SET).to_string();
-    if encoded.starts_with('/') {
-        Some(format!("file://{encoded}"))
-    } else {
-        Some(format!("file:///{encoded}"))
-    }
-}
-
-fn unc_path_to_url(path: &str) -> Option<String> {
-    // \\server\share\file -> file://server/share/file
-    let rest = path.trim_start_matches('\\');
-    let mut parts = rest.splitn(2, '\\');
-    let server = parts.next()?.trim();
-    if server.is_empty() {
-        return None;
-    }
-    let tail = parts.next().unwrap_or("").replace('\\', "/");
-    let tail_encoded = utf8_percent_encode(&tail, FILE_PATH_SET).to_string();
-    Some(format!("file://{server}/{tail_encoded}"))
 }
 
 fn parse_http_url(raw: &str) -> Option<Url> {
+    if raw.chars().any(char::is_control) || raw.contains('\\') {
+        return None;
+    }
     let (_, after_scheme) = raw.split_once(':')?;
     let authority = after_scheme
         .strip_prefix("//")?
-        .split(['/', '\\', '?', '#'])
+        .split(['/', '?', '#'])
         .next()?;
     if authority.is_empty() {
         return None;

@@ -107,7 +107,7 @@ fn words_and_non_hosts_become_search() {
     ));
     assert!(matches!(
         parse_input("youtube.com/watch?v=1 и еще"),
-        InputAction::Search { .. }
+        InputAction::Reject { .. }
     ));
 }
 
@@ -176,21 +176,108 @@ fn malformed_http_urls_are_rejected() {
 }
 
 #[test]
-fn windows_file_paths_become_file_urls() {
-    let url = nav(r"C:\Temp\index.html");
-    assert_eq!(url, "file:///C:/Temp/index.html");
-    let url = nav(r"C:\Мои документы\тест 1.html");
-    assert!(url.starts_with("file:///C:/"));
-    assert!(
-        url.contains("%D0%9C%D0%BE%D0%B8%20%D0%B4%D0%BE%D0%BA%D1%83%D0%BC%D0%B5%D0%BD%D1%82%D1%8B")
-    );
-    assert!(url.ends_with("/%D1%82%D0%B5%D1%81%D1%82%201.html"));
+fn local_and_share_paths_rejected_without_search_or_navigation() {
+    for input in [
+        "file:///C:/chromerust-fixture/marker.txt",
+        "FILE://fixture.invalid/share/marker.txt",
+        r"C:\chromerust-fixture\marker.txt",
+        "C:/chromerust-fixture/marker.txt",
+        "C:marker.txt",
+        r"\\fixture.invalid\share\marker.txt",
+        "//fixture.invalid/share/marker.txt",
+        r"fixture.invalid\share\marker.txt",
+        "fixture/share/marker.txt",
+        "fixture/share/my marker.txt",
+        "./marker.txt",
+        "../marker.txt",
+        "/marker.txt",
+        "chromerust-marker:ignored",
+    ] {
+        assert!(
+            matches!(parse_input(input), InputAction::Reject { .. }),
+            "{input:?}"
+        );
+        assert!(!is_allowed_navigation_url(input), "{input:?}");
+    }
 }
 
 #[test]
-fn unc_paths_become_file_urls() {
-    let url = nav(r"\\server\share\folder\file.txt");
-    assert_eq!(url, "file://server/share/folder/file.txt");
+fn engine_policy_keeps_browser_media_separate_from_address_and_downloads() {
+    // All values are inert strings, never dispatched to an OS handler.
+    let cases = [
+        ("https://example.invalid/fixture", true, true, true, true),
+        ("http://127.0.0.1:8000/one", true, true, true, true),
+        ("about:blank", true, true, true, false),
+        ("about:srcdoc", false, true, true, false),
+        ("data:text/plain,fixture", false, true, true, true),
+        (
+            "blob:https://example.invalid/marker",
+            false,
+            true,
+            true,
+            true,
+        ),
+        ("blob:null/marker", false, true, true, true),
+        ("wss://example.invalid/socket", false, false, true, false),
+        ("ws://127.0.0.1:8000/socket", false, false, true, false),
+        (
+            "chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/index.html",
+            false,
+            true,
+            true,
+            false,
+        ),
+        ("chrome://resources/fixture.js", false, false, true, false),
+        ("chrome-error://chromewebdata/", false, true, true, false),
+        (
+            "chrome-extension://fixture.invalid/marker",
+            false,
+            false,
+            false,
+            false,
+        ),
+        ("chrome://fixture.invalid/", false, false, false, false),
+        (
+            "file:///C:/chromerust-fixture/marker.txt",
+            false,
+            false,
+            false,
+            false,
+        ),
+        (
+            "file://fixture.invalid/share/marker.txt",
+            false,
+            false,
+            false,
+            false,
+        ),
+        (
+            "blob:file:///C:/chromerust-fixture/marker.txt",
+            false,
+            false,
+            false,
+            false,
+        ),
+        ("blob:chromerust-marker:ignored", false, false, false, false),
+        ("chromerust-marker:ignored", false, false, false, false),
+        ("CHROMERUST-MARKER:ignored", false, false, false, false),
+        ("https:///marker", false, false, false, false),
+        ("", false, false, false, false),
+    ];
+    for (url, address, navigation, resource, download) in cases {
+        assert_eq!(is_allowed_navigation_url(url), address, "address {url}");
+        assert_eq!(
+            is_allowed_engine_navigation_url(url),
+            navigation,
+            "navigation {url}"
+        );
+        assert_eq!(
+            is_allowed_engine_resource_url(url),
+            resource,
+            "resource {url}"
+        );
+        assert_eq!(is_allowed_download_url(url), download, "download {url}");
+    }
 }
 
 #[test]
@@ -210,7 +297,7 @@ fn allowed_navigation_url_validation() {
     assert!(is_allowed_navigation_url("about:blank"));
     assert!(is_allowed_navigation_url("https://example.com/"));
     assert!(is_allowed_navigation_url("http://localhost:8080/"));
-    assert!(is_allowed_navigation_url("file:///C:/test.html"));
+    assert!(!is_allowed_navigation_url("file:///C:/test.html"));
     assert!(!is_allowed_navigation_url("javascript:alert(1)"));
     assert!(!is_allowed_navigation_url("data:text/html,hi"));
     assert!(!is_allowed_navigation_url("about:version"));

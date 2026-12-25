@@ -45,13 +45,7 @@ try {
         Start-Sleep -Milliseconds 100
     }
     $manifest = Get-Content -LiteralPath $ready -Raw | ConvertFrom-Json
-    if ($manifest.result -eq 'SKIP') {
-        if ($manifest.reason -notin @('ffmpeg not preinstalled', 'preinstalled ffmpeg has no libvpx-vp9 encoder')) { throw 'Unexpected skip.' }
-        $result.result = 'SKIP'
-        $result.reason = [string]$manifest.reason
-        Write-Host "Video probe: SKIP ($($manifest.reason))"
-        return
-    }
+    if ($manifest.result -eq 'SKIP') { throw 'Pinned local VP9 video proof must not skip.' }
     $base = [string]$manifest.base_url
     if ($manifest.result -ne 'READY' -or $base -notmatch '^http://127\.0\.0\.1:[0-9]+$' -or
         $manifest.codec -ne 'VP9' -or

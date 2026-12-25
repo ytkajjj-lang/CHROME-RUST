@@ -82,6 +82,7 @@ pub enum BrowserEvent {
         id: u64,
         generation: u64,
         url: String,
+        background: bool,
     },
     ProcessFailed {
         id: u64,

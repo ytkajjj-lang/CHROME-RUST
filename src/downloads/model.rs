@@ -177,3 +177,9 @@ pub fn evict_excess<T>(items: &mut Vec<T>, limit: usize, active: impl Fn(&T) -> 
         })
         .collect()
 }
+
+pub const MAX_ACTIVE_DOWNLOADS: usize = 8;
+pub const MAX_ACTIVE_PER_TAB: usize = 4;
+pub fn can_admit_download(active_total: usize, active_tab: usize) -> bool {
+    active_total < MAX_ACTIVE_DOWNLOADS && active_tab < MAX_ACTIVE_PER_TAB
+}

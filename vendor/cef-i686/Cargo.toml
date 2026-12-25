@@ -1,0 +1,22 @@
+[package]
+name = "chrome-rust-cef-i686"
+version = "158.1.1+158.0.7"
+edition = "2021"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/tauri-apps/cef-rs"
+description = "CEF-rs 158.1.1 Win32-only wrapper with AST-preserved CEF callback ABI"
+publish = false
+autobins = false
+
+[lib]
+name = "cef"
+path = "src/lib.rs"
+
+[features]
+default = []
+sandbox = ["cef-dll-sys/sandbox"]
+dox = ["cef-dll-sys/dox"]
+
+[dependencies]
+cef-dll-sys = "=158.1.1"
+windows-sys = { version = "0.61", features = ["Win32_System_Environment", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging"] }

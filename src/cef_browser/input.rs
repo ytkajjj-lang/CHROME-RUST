@@ -15,6 +15,10 @@ wrap_input_handler! {
             let shift = flags & (sys::cef_event_flags_t::CEF_EVENTFLAG_SHIFT_DOWN.0 as u32) != 0;
             let alt = flags & (sys::cef_event_flags_t::CEF_EVENTFLAG_ALT_DOWN.0 as u32) != 0;
             let repeat = flags & (sys::cef_event_flags_t::CEF_EVENTFLAG_IS_REPEAT.0 as u32) != 0;
+            // Escape exits our shell fullscreen from CEF focus, but is not
+            // consumed on normal pages (their own Escape behavior still works).
+            if event.windows_key_code == 0x1b && !ctrl && !shift && !alt && !repeat
+                && let Some(state) = ui_state(self.key) { state.command(Command::ExitFullscreen); }
             let Some(command) = shortcut(event.windows_key_code, ctrl, shift, alt) else { return 0; };
             if !repeat
                 && let Some(state) = ui_state(self.key) { state.command(command); }
@@ -81,6 +85,17 @@ mod tests {
                 }
             }
         }
+        // In CEF content, Ctrl+L and F6 transfer focus to the host address
+        // editor. The native chrome handles F6 back to content separately.
+        assert!(matches!(
+            shortcut(0x4c, true, false, false),
+            Some(Command::FocusAddress)
+        ));
+        assert!(matches!(
+            shortcut(0x75, false, false, false),
+            Some(Command::FocusAddress)
+        ));
+        assert!(shortcut(0x75, true, false, false).is_none());
         assert!(shortcut(0x54, true, false, true).is_none());
         assert!(shortcut(0x54, false, false, false).is_none());
     }

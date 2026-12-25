@@ -1,3 +1,7 @@
+// Only Win32 uses the ABI-repaired, generated i686 wrapper.
+#[cfg(all(windows, target_arch = "x86"))]
+extern crate cef_i686 as cef;
+
 pub mod app_types;
 pub mod blocker;
 pub mod downloads;
@@ -30,3 +34,12 @@ mod window_history_tests;
 #[allow(dead_code)]
 #[path = "window/visual.rs"]
 mod window_visual_tests;
+
+#[cfg(all(test, not(windows)))]
+#[allow(dead_code)]
+#[path = "window/feedback.rs"]
+mod window_feedback_tests;
+#[cfg(all(test, not(windows)))]
+#[allow(dead_code)]
+#[path = "window/shortcuts.rs"]
+mod window_shortcut_tests;

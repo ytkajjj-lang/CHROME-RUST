@@ -9,7 +9,9 @@ impl App {
             .iter()
             .map(|t| TabView {
                 id: t.id,
-                title: if t.title.is_empty() {
+                title: if let Some(identity) = t.transient_address {
+                    identity.to_owned()
+                } else if t.title.is_empty() {
                     display_url(&t.url)
                 } else {
                     t.title.clone()
@@ -21,6 +23,9 @@ impl App {
     }
 
     pub(super) fn refresh_bookmarks(&self) {
+        if self.panel != Panel::Bookmarks {
+            return;
+        }
         let bookmarks: Vec<_> = self
             .model
             .bookmarks
@@ -32,14 +37,18 @@ impl App {
 
     pub(super) fn update_active_chrome(&self, force: bool) {
         let t = self.model.active();
-        let address = display_url(&t.url);
+        let address = t
+            .transient_address
+            .map(str::to_owned)
+            .unwrap_or_else(|| display_url(&t.url));
         if force {
             self.window.force_address(&address);
         } else {
             self.window.set_address(&address);
         }
         self.window.set_nav(t.can_go_back, t.can_go_forward);
-        let site = host_of(&t.url).map(|h| site_key_from_host(&h));
+        self.window.set_bookmarked(self.model.is_bookmarked(&t.url));
+        let site = host_of(&t.url);
         let excepted = site.is_some_and(|s| self.model.prefs.ad_block_exceptions.contains(&s));
         self.window
             .set_adblock(self.model.prefs.ad_block_enabled, excepted);
@@ -77,6 +86,13 @@ impl App {
             self.refresh_settings();
         }
         self.sync_views();
+        if panel == Panel::None {
+            self.focus_page();
+        } else {
+            // A late CEF OnAfterCreated must not take focus from a user-opened panel.
+            self.focus_pending = None;
+            self.window.focus_panel();
+        }
     }
 
     pub(super) fn set_fullscreen(&mut self, value: bool) {
@@ -96,7 +112,7 @@ impl App {
     }
 
     pub(super) fn toggle_site_exception(&mut self) {
-        let Some(site) = host_of(&self.model.active().url).map(|h| site_key_from_host(&h)) else {
+        let Some(site) = host_of(&self.model.active().url) else {
             self.status("Для этой страницы нет домена.");
             return;
         };

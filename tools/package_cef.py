@@ -162,6 +162,15 @@ def package(cache, app_dll, output, archive=None, arch="x64"):
             raise ValueError("Application DLL changed while packaging")
         repo_license = repo / "LICENSE"
         shutil.copyfile(repo_license, stage / "LICENSE-CHROME-RUST.txt")
+        # Both x64 registry cef-rs and the i686 source subset use upstream's
+        # dual-licensed bindings. Choose MIT and preserve the original notice.
+        cef_rs_license = repo / "vendor/cef-i686/LICENSE-MIT"
+        if app_version == "0.1.0-beta.4" or cef_rs_license.exists():
+            expected_license = "968a067d2458015543add393bbde51ef3f330ea122cf7b3380ea62e5a8945aee"
+            if not cef_rs_license.is_file() or digest_file(cef_rs_license) != expected_license:
+                raise ValueError("Missing or altered upstream CEF-rs MIT license")
+            copy_checked(cef_rs_license, stage / "LICENSE-CEF-RS-MIT.txt",
+                         {"size": cef_rs_license.stat().st_size, "sha256": expected_license})
         if brand_info is not None:
             copy_checked(brand, stage / "brand.ico", brand_info)
         manifest = {

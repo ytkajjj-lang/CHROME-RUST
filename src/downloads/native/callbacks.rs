@@ -15,6 +15,15 @@ impl DownloadManager {
         if item.is_valid() == 0 {
             return true;
         }
+        // Defense in depth for the browser's own download callback: an
+        // external/file scheme cannot become an OS download even if another
+        // engine callback was not observed. Ordinary HTTP(S), valid data/blob
+        // saves remain supported and no file is automatically executed.
+        if !crate::navigation::is_allowed_download_url(&CefString::from(&item.url()).to_string())
+            || !self.can_accept(tab_id)
+        {
+            return true;
+        }
         let cef_id = item.id();
         let name = suggested_name
             .map(ToString::to_string)
@@ -203,7 +212,10 @@ wrap_download_handler! {
     // Scalars only: CEF can AddRef/Release this wrapper off the UI thread.
     struct DownloadEvents { manager_key: u64, tab_id: u64 }
     impl DownloadHandler {
-        fn can_download(&self, _browser: Option<&mut Browser>, _url: Option<&CefString>, _method: Option<&CefString>) -> i32 { 1 }
+        fn can_download(&self, _browser: Option<&mut Browser>, url: Option<&CefString>, _method: Option<&CefString>) -> i32 {
+            i32::from(url.is_some_and(|url|crate::navigation::is_allowed_download_url(&url.to_string()))
+                && DownloadManager::from_key(self.manager_key).is_some_and(|manager|manager.can_accept(self.tab_id)))
+        }
         fn on_before_download(&self, _browser: Option<&mut Browser>, item: Option<&mut DownloadItem>, name: Option<&CefString>, callback: Option<&mut BeforeDownloadCallback>) -> i32 {
             if let (Some(manager), Some(item), Some(callback)) = (DownloadManager::from_key(self.manager_key), item, callback) {
                 manager.on_before_download(self.tab_id, item, name, callback) as i32

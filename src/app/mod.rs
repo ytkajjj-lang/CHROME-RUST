@@ -7,7 +7,6 @@ use crate::lifecycle::{CloseAction, Created, Key, Reason, State, Tracker};
 use crate::model::Model;
 use crate::navigation::{
     BLANK_URL, InputAction, display_url, host_of, is_allowed_navigation_url, parse_input,
-    site_key_from_host,
 };
 use crate::window::Window;
 use std::cell::RefCell;
@@ -37,6 +36,7 @@ mod commands;
 mod dialogs;
 mod entry;
 mod events;
+mod external;
 mod history;
 mod profile;
 mod resource;
@@ -112,8 +112,12 @@ impl App {
         app.refresh_bookmarks();
         app.update_active_chrome(true);
         app.window.show();
-        app.focus_pending = Some(app.current_id());
+        let local_home = app.model.active().url == BLANK_URL;
+        app.focus_pending = (!local_home).then(|| app.current_id());
         app.ensure_active();
+        if local_home {
+            app.window.focus_address();
+        }
         if app.model.prefs.check_updates_on_start {
             app.start_update_check(false);
         }

@@ -10,3 +10,10 @@
 *.ico binary
 *.exe binary
 *.zip binary
+*.webm binary
+
+# Preserve exact upstream/vendor provenance hashes on Windows checkouts.
+vendor/cef-i686/** text eol=lf
+
+# Unified diffs require a literal space on empty context lines.
+vendor/cef-i686/provenance/abi-aware-generator.patch whitespace=-blank-at-eol

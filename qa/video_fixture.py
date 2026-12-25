@@ -4,9 +4,6 @@ import argparse
 import hashlib
 import json
 import re
-import shutil
-import subprocess
-import tempfile
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -62,34 +59,30 @@ if (!v.requestVideoFrameCallback || !v.getVideoPlaybackQuality) {
 </script>"""
 
 
-def make_video():
-    ffmpeg = shutil.which("ffmpeg")
-    if not ffmpeg:
-        return None, "ffmpeg not preinstalled"
-    encoders = subprocess.run([ffmpeg, "-hide_banner", "-encoders"],
-                              capture_output=True, timeout=15, check=True).stdout
-    if not re.search(rb"(?m)^\s*V\S*\s+libvpx-vp9\s", encoders):
-        return None, "preinstalled ffmpeg has no libvpx-vp9 encoder"
+# Original synthetic testsrc streams generated once and pinned in this repo.
+# Runtime QA on Windows does not require FFmpeg or access any external media.
+PINNED = {
+    "a": (855302, "d4d3c481ca01f5a89513c06f8e9b360a5aaae263e2ec8f388ebd190a28e698f7"),
+    "b": (862621, "d252110402e89e9fe0fce3538b24eee5fc3707eafbfdbd93d5325204334f721d"),
+}
+
+
+def load_video_fixtures():
+    root = Path(__file__).resolve().parent / "fixtures"
     videos = {}
-    with tempfile.TemporaryDirectory(prefix="ChromeRust-Video-") as tmp:
-        for stream in STREAMS:
-            target = Path(tmp) / (stream + ".webm")
-            filters = [] if stream == "a" else ["-vf", "hflip"]
-            subprocess.run([ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error",
-                            "-f", "lavfi", "-i", f"testsrc2=size={WIDTH}x{HEIGHT}:rate={FPS}",
-                            *filters, "-t", str(DURATION), "-an", "-c:v", "libvpx-vp9",
-                            "-pix_fmt", "yuv420p", "-b:v", "1200k", "-deadline", "realtime",
-                            "-cpu-used", "6", "-threads", "2", str(target)],
-                           capture_output=True, timeout=60, check=True)
-            if not 1024 < target.stat().st_size <= 16 * 1024 * 1024:
-                raise RuntimeError("Unexpected synthetic video size")
-            video = target.read_bytes()
-            if not video.startswith(b"\x1a\x45\xdf\xa3"):
-                raise RuntimeError("Synthetic video is not WebM/EBML")
-            videos[stream] = video
+    for key in STREAMS:
+        name = f"video-proof-{key}.webm"
+        path = root / name
+        expected_size, expected_hash = PINNED[key]
+        if not path.is_file() or path.is_symlink() or path.stat().st_size != expected_size:
+            raise RuntimeError(f"Pinned synthetic VP9 fixture missing or changed: {name}")
+        data = path.read_bytes()
+        if not data.startswith(b"\x1a\x45\xdf\xa3") or hashlib.sha256(data).hexdigest() != expected_hash:
+            raise RuntimeError(f"Pinned synthetic VP9 fixture SHA-256 mismatch: {name}")
+        videos[key] = data
     if videos["a"] == videos["b"]:
-        raise RuntimeError("Synthetic streams must be distinct")
-    return videos, None
+        raise RuntimeError("Expected distinct synthetic video streams")
+    return videos
 
 
 def parse_event(query):
@@ -196,10 +189,7 @@ def main():
     parser.add_argument("--ready-file", type=Path, required=True)
     parser.add_argument("--log", type=Path, required=True)
     args = parser.parse_args()
-    videos, reason = make_video()
-    if reason:
-        ready(args.ready_file, {"result": "SKIP", "reason": reason})
-        return
+    videos = load_video_fixtures()
     with VideoServer(videos, args.log) as server:
         ready(args.ready_file, {"result": "READY", "base_url": server.base_url,
               "codec": "VP9", "width": WIDTH, "height": HEIGHT, "fps": FPS,

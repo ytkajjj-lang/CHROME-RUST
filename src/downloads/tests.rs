@@ -311,3 +311,196 @@ fn idle_maintenance_microbench() {
         ROWS * TICKS * 2
     );
 }
+
+struct BoundaryFixture(PathBuf);
+impl BoundaryFixture {
+    fn new() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let path = std::env::temp_dir().join(format!(
+                "chrome-rust-folder-boundary-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("{error}"),
+            }
+        }
+    }
+}
+impl Drop for BoundaryFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn folder_boundary_only_returns_exact_owned_folder_not_executable_file() {
+    use super::boundary::{completed_owned_folder, potentially_executable};
+    let fixture = BoundaryFixture::new();
+    let root = fixture.0.join("downloads");
+    let selected = reserve(&root, 10, OsStr::new("installer.exe")).unwrap();
+    // Synthetic text, not an actual executable, and never opened/launched.
+    std::fs::write(&selected, b"fixture only").unwrap();
+    assert!(potentially_executable(OsStr::new("installer.exe")));
+    let folder = completed_owned_folder(&root, 10, &selected, &selected).unwrap();
+    assert!(folder.is_dir());
+    assert_ne!(folder, selected);
+    assert_eq!(
+        std::fs::canonicalize(folder).unwrap(),
+        std::fs::canonicalize(selected.parent().unwrap()).unwrap()
+    );
+    assert_eq!(std::fs::read(&selected).unwrap(), b"fixture only");
+}
+
+#[test]
+fn folder_boundary_rejects_mismatched_selection_foreign_paths_and_wrong_reservation() {
+    use super::boundary::completed_owned_folder;
+    let fixture = BoundaryFixture::new();
+    let root = fixture.0.join("downloads");
+    let selected = reserve(&root, 10, OsStr::new("data.bin")).unwrap();
+    std::fs::write(&selected, b"fixture").unwrap();
+    let different_file = selected.parent().unwrap().join("different.bin");
+    std::fs::write(&different_file, b"different").unwrap();
+    assert!(completed_owned_folder(&root, 10, &selected, &different_file).is_err());
+    assert!(completed_owned_folder(&root, 11, &selected, &selected).is_err());
+    assert!(completed_owned_folder(&fixture.0, 10, &selected, &selected).is_err());
+    let foreign = fixture.0.join("foreign.bin");
+    std::fs::write(&foreign, b"foreign").unwrap();
+    assert!(completed_owned_folder(&root, 10, &selected, &foreign).is_err());
+    let wrong = root.join(format!("chrome-{}-10-1000", std::process::id()));
+    std::fs::create_dir(&wrong).unwrap();
+    let wrong_file = wrong.join("data.bin");
+    std::fs::write(&wrong_file, b"unowned").unwrap();
+    assert!(completed_owned_folder(&root, 10, &wrong_file, &wrong_file).is_err());
+    assert_eq!(std::fs::read(&foreign).unwrap(), b"foreign");
+}
+
+#[test]
+fn folder_boundary_rejects_missing_file_directory_and_traversal() {
+    use super::boundary::completed_owned_folder;
+    let fixture = BoundaryFixture::new();
+    let root = fixture.0.join("downloads");
+    let selected = reserve(&root, 10, OsStr::new("data.bin")).unwrap();
+    assert!(completed_owned_folder(&root, 10, &selected, &selected).is_err());
+    std::fs::create_dir(&selected).unwrap();
+    assert!(completed_owned_folder(&root, 10, &selected, &selected).is_err());
+    std::fs::remove_dir(&selected).unwrap();
+    std::fs::write(&selected, b"fixture").unwrap();
+    let traversal = selected
+        .parent()
+        .unwrap()
+        .join("..")
+        .join(selected.parent().unwrap().file_name().unwrap())
+        .join("data.bin");
+    assert!(completed_owned_folder(&root, 10, &selected, &traversal).is_err());
+    assert!(completed_owned_folder(&root, 10, &traversal, &traversal).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn folder_boundary_rejects_symlink_file_reservation_and_root_ancestor() {
+    use super::boundary::completed_owned_folder;
+    use std::os::unix::fs::symlink;
+    let fixture = BoundaryFixture::new();
+    let root = fixture.0.join("downloads");
+    let outside = fixture.0.join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    let foreign = outside.join("data.bin");
+    std::fs::write(&foreign, b"foreign fixture").unwrap();
+    let selected = reserve(&root, 10, OsStr::new("data.bin")).unwrap();
+    symlink(&foreign, &selected).unwrap();
+    assert!(completed_owned_folder(&root, 10, &selected, &selected).is_err());
+    std::fs::remove_file(&selected).unwrap();
+    let reserved_dir = selected.parent().unwrap();
+    std::fs::remove_dir(reserved_dir).unwrap();
+    symlink(&outside, reserved_dir).unwrap();
+    assert!(completed_owned_folder(&root, 10, &selected, &selected).is_err());
+    let target_root = outside.join("real-downloads");
+    std::fs::create_dir(&target_root).unwrap();
+    let link = fixture.0.join("linked-parent");
+    symlink(&outside, &link).unwrap();
+    let symlink_root = link.join("real-downloads");
+    let via_link = reserve(&symlink_root, 11, OsStr::new("data.bin")).unwrap();
+    std::fs::write(&via_link, b"fixture through link").unwrap();
+    assert!(completed_owned_folder(&symlink_root, 11, &via_link, &via_link).is_err());
+    assert_eq!(std::fs::read(&foreign).unwrap(), b"foreign fixture");
+}
+
+#[test]
+fn folder_boundary_lexical_device_unc_relative_paths_and_remote_drive_types() {
+    use super::boundary::{allowed_drive_type, local_path};
+    use std::path::Path;
+    for input in [
+        "relative",
+        "C:relative",
+        r"\\server\share\folder",
+        r"\\?\C:\folder",
+        r"\\.\C:\folder",
+        "//server/share/folder",
+    ] {
+        assert!(local_path(Path::new(input), false).is_err(), "{input}");
+    }
+    for kind in [0, 1, 4, 5, 6, 7] {
+        assert!(!allowed_drive_type(kind));
+    }
+    assert!(allowed_drive_type(2));
+    assert!(allowed_drive_type(3));
+    #[cfg(windows)]
+    {
+        assert!(local_path(Path::new(r"C:\folder\..\outside"), false).is_err());
+        assert!(local_path(Path::new(r"C:\folder"), false).is_ok());
+        // Canonicalization may produce verbatim disk syntax internally; the
+        // returned ordinary drive path must never retain the extended prefix.
+        assert_eq!(
+            local_path(Path::new(r"\\?\C:\folder"), true).unwrap(),
+            PathBuf::from(r"C:\folder")
+        );
+        assert!(local_path(Path::new(r"\\?\UNC\server\share\folder"), true).is_err());
+    }
+}
+
+#[test]
+fn executable_name_warning_is_advisory_case_insensitive_and_not_save_block() {
+    use super::boundary::potentially_executable;
+    for name in [
+        "Setup.EXE",
+        "report.pdf.exe",
+        ".scr",
+        "command.CmD",
+        "script.ps1",
+        "shortcut.lnk",
+        "site.URL",
+        "package.msi",
+        "test.hta",
+        "foo\u{202e}txt",
+    ] {
+        assert!(potentially_executable(OsStr::new(name)), "{name}");
+        assert!(
+            safe_filename(OsStr::new(name)),
+            "warning must not prevent save: {name}"
+        );
+    }
+    for name in [
+        "readme.txt",
+        "document.pdf",
+        "archive.zip",
+        "image.png",
+        "video.mp4",
+    ] {
+        assert!(!potentially_executable(OsStr::new(name)), "{name}");
+    }
+}
+
+#[test]
+fn new_download_admission_limits_active_writes() {
+    use super::model::can_admit_download;
+    for total in 0..=10 {
+        for per_tab in 0..=6 {
+            assert_eq!(can_admit_download(total, per_tab), total < 8 && per_tab < 4);
+        }
+    }
+}

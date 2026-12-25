@@ -19,7 +19,7 @@ pub(super) fn safe_persist_url(raw: &str) -> Option<String> {
         return None;
     }
     let mut url = Url::parse(raw).ok()?;
-    if !matches!(url.scheme(), "http" | "https" | "file" | "about") {
+    if !matches!(url.scheme(), "http" | "https" | "about") {
         return None;
     }
     if !url.username().is_empty() {

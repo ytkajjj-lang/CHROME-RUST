@@ -253,6 +253,18 @@ pub(super) fn wrapped_text_dip(text: &str, width_px: i32, dpi: u32, max_dip: i32
         .clamp(1, 12);
     (lines as i32 * 17 + 5).clamp(24, max_dip.max(24))
 }
+pub(super) const BOOKMARK_PAGE_SIZE: usize = 200;
+/// Clamp an arbitrary requested page; every retained entry is reachable.
+pub(super) fn bookmark_range(len: usize, page: usize) -> (usize, usize, usize) {
+    let last = len.saturating_sub(1) / BOOKMARK_PAGE_SIZE;
+    let page = page.min(last);
+    let start = page * BOOKMARK_PAGE_SIZE;
+    (
+        start,
+        start.saturating_add(BOOKMARK_PAGE_SIZE).min(len),
+        page,
+    )
+}
 pub(super) fn panel_list_top(dpi: u32, history: bool) -> i32 {
     scale(dpi, if history { 94 } else { 40 })
 }

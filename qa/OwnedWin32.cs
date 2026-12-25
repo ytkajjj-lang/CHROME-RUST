@@ -94,6 +94,10 @@ public static class ChromeRustQaWin32
             uri.Scheme != "http" || uri.Host != "127.0.0.1" ||
             !String.IsNullOrEmpty(uri.UserInfo))
             throw new InvalidOperationException("Only local fixture URLs are allowed");
+        EnterOwnedAddress(root,owner,url);
+    }
+    static void EnterOwnedAddress(IntPtr root,uint owner,string url)
+    {
         CheckHost(root, owner);
         IntPtr edit = GetDlgItem(root, 10);
         CheckChild(root, owner, edit, "EDIT");
@@ -108,6 +112,52 @@ public static class ChromeRustQaWin32
         Send(edit, WmKeyDown, 13, new IntPtr(1));
         CheckChild(root, owner, edit, "EDIT");
         Send(edit, WmKeyUp, 13, new IntPtr(unchecked((long)0xC0000001)));
+    }
+    public static void AttemptDeniedFixtureAddress(IntPtr root,uint owner,string kind,string qaDirectory) {
+        // Not a general non-HTTP navigation helper. Only the single unregistered
+        // inert marker or a nonexistent file beneath this fresh QA temp root.
+        string full=System.IO.Path.GetFullPath(qaDirectory);
+        string parent=System.IO.Path.GetFullPath(System.IO.Path.GetTempPath()).TrimEnd('\\','/');
+        if(!String.Equals(System.IO.Path.GetDirectoryName(full),parent,StringComparison.OrdinalIgnoreCase)||
+           !System.Text.RegularExpressions.Regex.IsMatch(System.IO.Path.GetFileName(full),@"^ChromeRust-QA-[a-f0-9]{32}$")||
+           !System.IO.Directory.Exists(full)||
+           (System.IO.File.GetAttributes(full)&System.IO.FileAttributes.ReparsePoint)!=0)
+            throw new InvalidOperationException("Expected fresh isolated QA temp directory");
+        string input;
+        if(kind=="marker") input="chromerust-marker:ignored";
+        else if(kind=="file") {
+            string path=System.IO.Path.Combine(full,"never-created-security-marker.txt");
+            if(System.IO.File.Exists(path)||System.IO.Directory.Exists(path))
+                throw new InvalidOperationException("Marker path must be nonexistent");
+            Uri uri=new Uri(path);
+            if(!uri.IsFile||uri.IsUnc||!String.IsNullOrEmpty(uri.Host))
+                throw new InvalidOperationException("Expected local nonexistent fixture file only");
+            input=uri.AbsoluteUri;
+        } else throw new InvalidOperationException("Only inert security fixture markers allowed");
+        EnterOwnedAddress(root,owner,input);
+    }
+    public static string SecurityStatus(IntPtr root,uint owner) {
+        CheckHost(root,owner);
+        IntPtr child=GetDlgItem(root,11);
+        if(!Owned(child,owner)||GetParent(child)!=root||
+           !ClassName(child).Equals("STATIC",StringComparison.OrdinalIgnoreCase)||!IsWindowVisible(child))
+            throw new InvalidOperationException("Expected visible owned status text");
+        return ReadText(child);
+    }
+    delegate bool OwnedWindowEnum(IntPtr hwnd,IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumWindows(OwnedWindowEnum fn,IntPtr data);
+    public static int OwnedVisibleTopLevelCount(IntPtr root,uint owner) {
+        CheckHost(root,owner);
+        int count=0;
+        // Filter ownership immediately; never read unrelated class/caption/content.
+        if(!EnumWindows(delegate(IntPtr hwnd,IntPtr data) {
+            uint actual;
+            if(GetWindowThreadProcessId(hwnd,out actual)!=0 && actual==owner &&
+               Owned(hwnd,owner)&&IsWindowVisible(hwnd)) count++;
+            return true;
+        },IntPtr.Zero))
+            throw new InvalidOperationException("Owned top-level count unavailable");
+        return count;
     }
     public static void ClickStatic(IntPtr root, uint owner, int id)
     {

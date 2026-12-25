@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; form-action https://ya.ru; base-uri 'none'; frame-src 'none'; img-src data:">
+<title>Новая вкладка</title>
+<style>
+:root { color-scheme: dark; font-family: Segoe UI, system-ui, sans-serif; background: #171a1e; color: #e8ecf1; }
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 28px; }
+main { width: min(100%, 680px); transform: translateY(-4vh); }
+.brand { display: flex; gap: 14px; align-items: center; margin-bottom: 32px; }
+.brand svg { width: 52px; height: 52px; flex: none; }
+h1 { margin: 0; font-size: 27px; font-weight: 600; letter-spacing: -.5px; }
+.sub { color: #b9c1cc; margin: 4px 0 0; font-size: 13px; }
+form { display: flex; gap: 6px; border: 1px solid #48515d; background: #21252a; border-radius: 12px; padding: 5px; }
+input { min-width: 0; width: 100%; color: #e8ecf1; background: none; border: 0; border-radius: 8px; padding: 13px 15px; font: inherit; outline: none; }
+input::placeholder { color: #a4afbd; }
+button { color: #171a1e; font: inherit; font-weight: 600; padding: 0 17px; background: #91baff; border: 0; border-radius: 8px; cursor: pointer; }
+button:hover { background: #b5d0ff; }
+form:focus-within, a:focus-visible { outline: 2px solid #91baff; outline-offset: 3px; }
+nav { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
+nav a { display: inline-flex; align-items: center; text-decoration: none; color: #e8ecf1; border: 1px solid #404751; border-radius: 8px; background: #21252a; padding: 9px 14px; font-size: 13px; }
+nav a:hover { background: #323840; border-color: #667487; }
+footer { display: flex; flex-wrap: wrap; gap: 8px 18px; color: #b9c1cc; border-top: 1px solid #404751; padding-top: 16px; margin-top: 42px; font-size: 12px; }
+kbd { color: #91baff; font: inherit; white-space: nowrap; }
+@media (max-width: 420px) { body { padding: 20px; } main { transform: none; } .brand { margin-bottom: 20px; } h1 { font-size: 23px; } form { flex-direction: column; } button { min-height: 42px; } footer { margin-top: 24px; } }
+</style>
+</head>
+<body>
+<main>
+<div class="brand">
+<svg role="img" aria-label="Chrome-Rust" viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg">
+<rect x=".9" y=".9" width="14.2" height="14.2" rx="3.1" fill="#242b34"/>
+<path d="M11.5 4.4 L6 4.4 L4.2 6.2 L4.2 9.8 L6 11.6 L11.5 11.6" fill="none" stroke="#e8ecf1" stroke-width="1.64" stroke-linecap="square" stroke-linejoin="round"/>
+<circle cx="11.7" cy="8" r="1.28" fill="#91baff"/>
+</svg>
+<div><h1>Chrome-Rust</h1><p class="sub">Новая вкладка</p></div>
+</div>
+<form action="https://ya.ru/search/" method="get" role="search">
+<input aria-label="Поиск в интернете" name="text" type="search" placeholder="Поиск в интернете…" required autocomplete="off">
+<button type="submit">Найти</button>
+</form>
+<nav aria-label="Быстрые ссылки">
+<a href="https://www.youtube.com/">YouTube</a>
+<a href="https://ya.ru/">Поиск</a>
+<a href="https://github.com/ytkajjj-lang/CHROME-RUST">Проект</a>
+</nav>
+<footer><span><kbd>Ctrl+L</kbd> Адрес</span><span><kbd>Ctrl+,</kbd> Настройки</span><span><kbd>Ctrl+J</kbd> Загрузки</span><span>Локальная страница · сеть только при переходе</span></footer>
+</main>
+</body>
+</html>

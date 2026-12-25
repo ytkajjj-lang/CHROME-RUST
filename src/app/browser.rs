@@ -162,15 +162,36 @@ impl App {
 
     pub(super) fn restore_actual_url(&mut self, id: u64) {
         let url = self.view(id).and_then(|v| v.current_url());
-        if let Some(url) = url.filter(|u| is_allowed_navigation_url(u))
-            && let Some(tab) = self.model.tab_mut(id)
+        if let Some(url) = url
+            && self.model.apply_source(id, &url)
         {
-            tab.url = url;
             self.dirty = true;
+            self.refresh_tabs();
         }
         if id == self.current_id() {
             self.update_active_chrome(true);
         }
+    }
+
+    pub(super) fn focus_page(&mut self) {
+        if let Some(view) = self.active_view() {
+            let _ = view.focus();
+            self.focus_pending = None;
+        } else {
+            self.focus_pending = Some(self.current_id());
+            self.ensure_active();
+        }
+    }
+
+    pub(super) fn new_background_tab(&mut self, url: &str) {
+        if self.model.new_background_tab(url).is_none() {
+            self.status("Достигнут предел числа вкладок.");
+            return;
+        }
+        self.refresh_tabs();
+        self.dirty = true;
+        // Deliberately leave active CEF, fullscreen and keyboard focus alone.
+        self.status("Фоновая вкладка добавлена; загрузится при выборе.");
     }
 
     pub(super) fn new_tab(&mut self, url: &str, focus_address: bool) {

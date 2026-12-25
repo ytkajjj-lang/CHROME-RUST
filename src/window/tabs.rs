@@ -111,7 +111,8 @@ impl Window {
     }
     pub fn set_tabs(&self, tabs: &[TabView], active: Option<u64>) {
         let s = &self.state;
-        let changed = s.active.replace(active) != active;
+        let previous_active = s.active.replace(active);
+        let changed = previous_active != active;
         if changed {
             s.address_dirty.set(false);
         }
@@ -126,12 +127,20 @@ impl Window {
                 return;
             }
         }
-        let mut previous = mem::take(&mut *s.tabs.borrow_mut());
-        let mut new = Vec::new();
+        let previous_rows = mem::take(&mut *s.tabs.borrow_mut());
+        let relayout = changed
+            || previous_rows.len() != tabs.len()
+            || previous_rows
+                .iter()
+                .zip(tabs)
+                .any(|(old, new)| old.id != new.id);
+        let mut previous: BTreeMap<_, _> =
+            previous_rows.into_iter().map(|tab| (tab.id, tab)).collect();
+        let mut new = Vec::with_capacity(tabs.len());
         for view in tabs {
             let title = view.title.clone();
-            let t = if let Some(i) = previous.iter().position(|t| t.id == view.id) {
-                let mut old = previous.remove(i);
+            let is_new = !previous.contains_key(&view.id);
+            let t = if let Some(mut old) = previous.remove(&view.id) {
                 if old.title != title {
                     set_text(old.hwnd, &title);
                     set_text(old.close, &format!("Закрыть вкладку: {title}"));
@@ -164,15 +173,19 @@ impl Window {
                     close,
                 }
             };
-            s.select_control(t.hwnd, Some(t.id) == active);
-            s.select_control(t.close, Some(t.id) == active);
+            if is_new || (changed && (Some(t.id) == active || Some(t.id) == previous_active)) {
+                s.select_control(t.hwnd, Some(t.id) == active);
+                s.select_control(t.close, Some(t.id) == active);
+            }
             new.push(t);
         }
-        for t in previous {
+        for t in previous.into_values() {
             s.remove(t.hwnd);
             s.remove(t.close);
         }
         *s.tabs.borrow_mut() = new;
-        s.relayout();
+        if relayout {
+            s.relayout();
+        }
     }
 }

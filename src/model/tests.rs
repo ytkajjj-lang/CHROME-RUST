@@ -566,3 +566,109 @@ fn update_startup_opt_in_defaults_false_persists_and_fails_closed_on_backup() {
     fs::write(profile.0.join(SESSION_FILE), br#"{"version":1,"tabs":[{"url":"https://example.org/"}],"active":0,"prefs":{"check_updates_on_start":"yes"}}"#).unwrap();
     assert!(!Model::load(&profile.0).prefs.check_updates_on_start);
 }
+
+#[test]
+fn legacy_file_tabs_and_bookmarks_do_not_restore_or_delete_files() {
+    let profile = TempProfile::new();
+    let marker = profile.0.join("local-marker.txt");
+    fs::write(&marker, b"owned inert test file").unwrap();
+    // Simulate legacy profile records; Model::load must never visit them or
+    // rewrite/delete the file or saved session as a side effect of reading.
+    let raw = br#"{
+        "version":1,"active":1,
+        "tabs":[{"url":"https://example.invalid/one"},
+                {"url":"file:///C:/chromerust-fixture/marker.txt"},
+                {"url":"file://fixture.invalid/share/marker.txt"}],
+        "bookmarks":[{"url":"file:///C:/chromerust-fixture/marker.txt"},
+                     {"url":"https://example.invalid/one"}]
+    }"#;
+    fs::write(profile.0.join(SESSION_FILE), raw).unwrap();
+    let mut model = Model::load(&profile.0);
+    assert_eq!(model.tabs.len(), 1);
+    assert_eq!(model.active().url, "https://example.invalid/one");
+    assert_eq!(model.bookmarks.len(), 1);
+    assert_eq!(model.bookmarks[0].url, "https://example.invalid/one");
+    assert!(!model.bookmark_toggle("file:///C:/chromerust-fixture/marker.txt", "blocked"));
+    assert_eq!(fs::read(profile.0.join(SESSION_FILE)).unwrap(), raw);
+    assert_eq!(fs::read(marker).unwrap(), b"owned inert test file");
+}
+
+#[test]
+fn background_tab_is_lazy_and_does_not_change_active() {
+    let mut model = Model::default();
+    let active = model.active_id();
+    let background = model
+        .new_background_tab("https://example.test/background")
+        .unwrap();
+    assert_ne!(background, active);
+    assert_eq!(model.active_id(), active);
+    assert_eq!(
+        model.tab(background).unwrap().url,
+        "https://example.test/background"
+    );
+    assert!(!model.tab(background).unwrap().loaded);
+    assert!(model.select(background));
+    assert_eq!(model.active_id(), background);
+    while model.tabs.len() < MAX_TABS {
+        model.new_background_tab(BLANK_URL).unwrap();
+    }
+    assert!(model.new_background_tab(BLANK_URL).is_none());
+    assert_eq!(model.active_id(), background);
+}
+
+#[test]
+fn bookmark_result_distinguishes_invalid_capacity_and_removal() {
+    let mut model = Model::default();
+    assert_eq!(
+        model.bookmark_change(BLANK_URL, "blank"),
+        BookmarkChange::InvalidAddress
+    );
+    assert_eq!(
+        model.bookmark_change("https://example.test/one", "One"),
+        BookmarkChange::Added
+    );
+    assert_eq!(
+        model.bookmark_change("https://example.test/one", "One"),
+        BookmarkChange::Removed
+    );
+    for i in 0..MAX_BOOKMARKS {
+        model.bookmarks.push(Bookmark {
+            url: format!("https://example.test/{i}"),
+            title: i.to_string(),
+        });
+    }
+    assert_eq!(
+        model.bookmark_change("https://example.test/new", "New"),
+        BookmarkChange::AtCapacity
+    );
+    assert_eq!(model.bookmarks.len(), MAX_BOOKMARKS);
+    assert_eq!(
+        model.bookmark_change("https://example.test/0", "Zero"),
+        BookmarkChange::Removed
+    );
+    assert_eq!(model.bookmarks.len(), MAX_BOOKMARKS - 1);
+}
+
+#[test]
+fn opaque_engine_page_cannot_inherit_or_persist_previous_site_identity() {
+    let mut model = Model::default();
+    let id = model.active_id();
+    assert!(model.apply_source(id, "https://example.test/one"));
+    model.active_mut().title = "Old site title".into();
+    assert!(model.apply_source(id, "data:text/html,neutral-fixture"));
+    assert_eq!(model.active().url, BLANK_URL);
+    assert_eq!(
+        model.active().transient_address,
+        Some("data: [временная страница]")
+    );
+    assert_eq!(model.active().title, NEW_TAB_TITLE);
+    assert!(crate::navigation::host_of(&model.active().url).is_none());
+    assert!(!model.is_bookmarked(&model.active().url));
+    let profile = TempProfile::new();
+    model.save(&profile.0).unwrap();
+    let saved = std::fs::read_to_string(profile.0.join(SESSION_FILE)).unwrap();
+    assert!(!saved.contains("neutral-fixture") && !saved.contains("example.test/one"));
+    assert!(model.apply_source(id, "https://example.test/two"));
+    assert_eq!(model.active().transient_address, None);
+    assert_eq!(model.active().url, "https://example.test/two");
+}

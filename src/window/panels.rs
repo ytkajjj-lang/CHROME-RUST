@@ -15,6 +15,8 @@ impl Window {
             return;
         }
         self.state.panel_offset.set(0);
+        self.state.bookmark_page.set(0);
+        self.state.bookmark_entries.borrow_mut().clear();
         self.clear_panel();
         for (id, kind) in [
             (ID_DOWNLOADS, Panel::Downloads),
@@ -51,26 +53,36 @@ impl Window {
             .iter()
             .map(|v| ((v.id, mask(v)), format!("{} · {}", v.label, v.detail)))
             .collect();
-        {
-            let rows = s.panel_rows.borrow();
-            if rows.len() == desired.len() && rows.iter().zip(&desired).all(|(r, d)| r.key == d.0) {
-                let updates: Vec<_> = rows
-                    .iter()
-                    .zip(&desired)
-                    .map(|(r, d)| (r.controls[0], d.1.clone()))
-                    .collect();
-                drop(rows);
-                for (h, t) in updates {
-                    if get_text(h) != t {
-                        set_text(h, &t);
-                    }
+        let previous = mem::take(&mut *s.panel_rows.borrow_mut());
+        let geometry_changed = previous.len() != desired.len()
+            || previous
+                .iter()
+                .zip(&desired)
+                .any(|(row, wanted)| row.key != wanted.0);
+        let mut reusable: BTreeMap<_, _> = previous.into_iter().map(|row| (row.key, row)).collect();
+        // Drop only changed/retired rows before creating their replacements;
+        // a progress update in one active transfer must not rebuild 200 settled HWNDs.
+        let wanted: std::collections::BTreeSet<_> = desired.iter().map(|(key, _)| *key).collect();
+        reusable.retain(|key, row| {
+            if wanted.contains(key) {
+                true
+            } else {
+                for &h in &row.controls {
+                    s.remove(h);
                 }
-                return;
+                false
             }
-        }
-        self.clear_panel();
-        let mut rows = Vec::new();
+        });
+        let mut rows = Vec::with_capacity(desired.len());
         for (v, (key, title)) in views.iter().zip(desired) {
+            if let Some(mut row) = reusable.remove(&key) {
+                if row.cached_caption.as_deref() != Some(title.as_str()) {
+                    set_text(row.controls[0], &title);
+                    row.cached_caption = Some(title);
+                }
+                rows.push(row);
+                continue;
+            }
             let Ok(h) = s.dynamic(&title, Command::OpenDownloadFolder(v.id)) else {
                 break;
             };
@@ -92,49 +104,31 @@ impl Window {
             rows.push(PanelRow {
                 key,
                 controls,
-                history_url: None,
+                stable_url: None,
+                cached_caption: Some(title),
             });
         }
+        for row in reusable.into_values() {
+            for h in row.controls {
+                s.remove(h);
+            }
+        }
         s.panel_offset
             .set(s.panel_offset.get().min(rows.len().saturating_sub(1)));
         *s.panel_rows.borrow_mut() = rows;
-        s.relayout();
+        if geometry_changed {
+            s.relayout();
+        }
     }
     pub fn set_bookmarks(&self, views: &[(String, String)]) {
-        if self.state.panel.get() != Panel::Bookmarks {
+        let s = &self.state;
+        if s.panel.get() != Panel::Bookmarks {
             return;
         }
-        let s = &self.state;
-        let desired: Vec<_> = views
-            .iter()
-            .map(|(title, url)| if title.is_empty() { url } else { title })
-            .collect();
-        {
-            let rows = s.panel_rows.borrow();
-            if rows.len() == desired.len()
-                && rows
-                    .iter()
-                    .zip(&desired)
-                    .all(|(r, t)| get_text(r.controls[0]) == t.as_str())
-            {
-                return;
-            }
+        if s.bookmark_entries.borrow().as_slice() != views {
+            s.bookmark_entries.replace(views.to_vec());
         }
-        self.clear_panel();
-        let mut rows = Vec::new();
-        for (i, title) in desired.iter().enumerate() {
-            if let Ok(h) = s.dynamic(title, Command::OpenBookmark(i)) {
-                rows.push(PanelRow {
-                    key: (i as u64, 0),
-                    controls: vec![h],
-                    history_url: None,
-                });
-            }
-        }
-        s.panel_offset
-            .set(s.panel_offset.get().min(rows.len().saturating_sub(1)));
-        *s.panel_rows.borrow_mut() = rows;
-        s.relayout();
+        s.render_bookmarks();
     }
     pub fn set_history(&self, enabled: bool, records: &[(String, String)]) {
         let s = &self.state;
@@ -180,7 +174,7 @@ impl Window {
                 && rows
                     .iter()
                     .zip(&presented.rows)
-                    .all(|(r, d)| r.history_url.as_ref() == Some(&d.url))
+                    .all(|(r, d)| r.stable_url.as_ref() == Some(&d.url))
         };
         if unchanged {
             return;
@@ -190,7 +184,7 @@ impl Window {
         let old = mem::take(&mut *s.panel_rows.borrow_mut());
         let mut by_url: BTreeMap<String, Vec<PanelRow>> = BTreeMap::new();
         for mut row in old {
-            if let Some(url) = row.history_url.take() {
+            if let Some(url) = row.stable_url.take() {
                 by_url.entry(url).or_default().push(row);
             } else {
                 for h in row.controls {
@@ -203,14 +197,15 @@ impl Window {
         for (i, entry) in presented.rows.into_iter().enumerate() {
             if let Some(mut row) = by_url.get_mut(&entry.url).and_then(|v| v.pop()) {
                 row.key = (i as u64, 0);
-                row.history_url = Some(entry.url);
+                row.stable_url = Some(entry.url);
                 rows.push(row);
             } else if let Ok(h) = s.dynamic(&entry.caption, Command::OpenHistory(entry.url.clone()))
             {
                 rows.push(PanelRow {
                     key: (i as u64, 0),
                     controls: vec![h],
-                    history_url: Some(entry.url),
+                    stable_url: Some(entry.url),
+                    cached_caption: None,
                 });
             }
         }
@@ -229,5 +224,140 @@ impl Window {
             .set(s.panel_offset.get().min(rows.len().saturating_sub(1)));
         *s.panel_rows.borrow_mut() = rows;
         s.relayout();
+    }
+}
+
+impl State {
+    pub(super) fn change_bookmark_page(&self, next: bool) {
+        let before = self.bookmark_page.get();
+        let len = self.bookmark_entries.borrow().len();
+        let (_, _, page) = layout::bookmark_range(
+            len,
+            if next {
+                before.saturating_add(1)
+            } else {
+                before.saturating_sub(1)
+            },
+        );
+        if before == page {
+            return;
+        }
+        self.bookmark_page.set(page);
+        self.panel_offset.set(0);
+        self.render_bookmarks();
+        let focused = unsafe { GetFocus() };
+        if (focused == self.h(ID_BOOKMARK_PAGE_PREV) || focused == self.h(ID_BOOKMARK_PAGE_NEXT))
+            && unsafe { IsWindowEnabled(focused) } == 0
+        {
+            let target = self.h(if next {
+                ID_BOOKMARK_PAGE_PREV
+            } else {
+                ID_BOOKMARK_PAGE_NEXT
+            });
+            if unsafe { IsWindowEnabled(target) } != 0 {
+                unsafe {
+                    SetFocus(target);
+                }
+            }
+        }
+    }
+    fn render_bookmarks(&self) {
+        let (desired, total, start, end, page) = {
+            let entries = self.bookmark_entries.borrow();
+            let (start, end, page) =
+                layout::bookmark_range(entries.len(), self.bookmark_page.get());
+            (
+                entries[start..end].to_vec(),
+                entries.len(),
+                start,
+                end,
+                page,
+            )
+        };
+        self.bookmark_page.set(page);
+        let unchanged = {
+            let rows = self.panel_rows.borrow();
+            rows.len() == desired.len()
+                && rows.iter().zip(&desired).all(|(r, (title, url))| {
+                    r.stable_url.as_ref() == Some(url)
+                        && get_text(r.controls[0])
+                            == if title.is_empty() {
+                                url.as_str()
+                            } else {
+                                title.as_str()
+                            }
+                })
+        };
+        if !unchanged {
+            let old = mem::take(&mut *self.panel_rows.borrow_mut());
+            // Release old-page HWNDs before allocating replacements. At no point
+            // does the bookmark panel own more rows than the selected page cap.
+            let mut wanted: BTreeMap<&str, usize> = BTreeMap::new();
+            for (_, url) in &desired {
+                *wanted.entry(url.as_str()).or_default() += 1;
+            }
+            let mut by_url: BTreeMap<String, Vec<PanelRow>> = BTreeMap::new();
+            for mut row in old {
+                if let Some(url) = row.stable_url.take()
+                    && let Some(remaining) = wanted.get_mut(url.as_str())
+                    && *remaining > 0
+                {
+                    *remaining -= 1;
+                    by_url.entry(url).or_default().push(row);
+                    continue;
+                }
+                for h in row.controls {
+                    self.remove(h);
+                }
+            }
+            drop(wanted);
+            let mut rows = Vec::new();
+            for (i, (title, url)) in desired.into_iter().enumerate() {
+                let caption = if title.is_empty() { url.clone() } else { title };
+                if let Some(mut row) = by_url.get_mut(&url).and_then(|rows| rows.pop()) {
+                    if get_text(row.controls[0]) != caption {
+                        set_text(row.controls[0], &caption);
+                    }
+                    row.key = ((start + i) as u64, 0);
+                    row.stable_url = Some(url);
+                    rows.push(row);
+                } else if let Ok(h) = self.dynamic(&caption, Command::OpenBookmarkUrl(url.clone()))
+                {
+                    rows.push(PanelRow {
+                        key: ((start + i) as u64, 0),
+                        controls: vec![h],
+                        stable_url: Some(url),
+                        cached_caption: None,
+                    });
+                }
+            }
+            for row in by_url.into_values().flatten() {
+                for h in row.controls {
+                    self.remove(h);
+                }
+            }
+            self.panel_offset
+                .set(self.panel_offset.get().min(rows.len().saturating_sub(1)));
+            self.panel_rows.replace(rows);
+        }
+        let visible = self.panel_rows.borrow().len();
+        let info = if total == 0 {
+            "0 закладок".to_owned()
+        } else if visible == end - start {
+            format!("{}–{} из {}", start + 1, end, total)
+        } else {
+            format!("Показано {} из {} (всего {})", visible, end - start, total)
+        };
+        let h = self.h(ID_BOOKMARK_PAGE_INFO);
+        if get_text(h) != info {
+            set_text(h, &info);
+        }
+        unsafe {
+            EnableWindow(self.h(ID_BOOKMARK_PAGE_PREV), i32::from(start > 0));
+            EnableWindow(self.h(ID_BOOKMARK_PAGE_NEXT), i32::from(end < total));
+        }
+        if !unchanged {
+            self.relayout();
+        }
     }
 }

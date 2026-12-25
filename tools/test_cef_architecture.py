@@ -75,8 +75,8 @@ class ArchitectureTests(unittest.TestCase):
         self.assertEqual(set(runtime_files("x64")) - set(runtime_files("x86")), {"dxcompiler.dll"})
         self.assertEqual(len(runtime_files("x64")) + 220 + 2, 237)
         self.assertEqual(len(runtime_files("x86")) + 220 + 2, 236)
-        self.assertEqual(len(runtime_files("x64")) + 220 + 3, 238) # beta.4 icon
-        self.assertEqual(len(runtime_files("x86")) + 220 + 3, 237)
+        self.assertEqual(len(runtime_files("x64")) + 220 + 4, 239) # beta.4 icon + CEF-rs MIT license
+        self.assertEqual(len(runtime_files("x86")) + 220 + 4, 238)
         with self.assertRaises(ValueError):
             distribution("arm64")
 
@@ -129,6 +129,14 @@ class ArchitectureTests(unittest.TestCase):
             data, _, _, sect = fixture(arch)
             struct.pack_into("<I", data, sect + 36, 0x40000040)
             self.assert_pe(data, arch=arch, ok=False)
+
+    def test_upstream_cef_rs_mit_notice_unchanged(self):
+        import hashlib
+        license = Path(__file__).resolve().parents[1] / "vendor/cef-i686/LICENSE-MIT"
+        data = license.read_bytes()
+        self.assertIn(b"Copyright (c) 2023 Wu Yuwei", data)
+        self.assertEqual(hashlib.sha256(data).hexdigest(),
+                         "968a067d2458015543add393bbde51ef3f330ea122cf7b3380ea62e5a8945aee")
 
     def test_host_icon_bounds_validation(self):
         with tempfile.TemporaryDirectory() as td:

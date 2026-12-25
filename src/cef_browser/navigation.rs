@@ -9,20 +9,7 @@ pub(super) fn allowed_address(raw: &str) -> bool {
     !raw.chars().any(|c| c.is_control()) && crate::navigation::is_allowed_navigation_url(raw)
 }
 fn allowed_engine_navigation(raw: &str) -> bool {
-    // In-page blob/data and PDF viewer internals are engine resources, not
-    // external OS schemes. The address bar itself keeps the stricter policy.
-    if allowed_address(raw) {
-        return true;
-    }
-    if raw.chars().any(|c| c.is_control()) {
-        return false;
-    }
-    url::Url::parse(raw).is_ok_and(|url| {
-        matches!(
-            url.scheme(),
-            "blob" | "data" | "chrome-error" | "chrome-extension"
-        ) || (url.scheme() == "about" && matches!(url.path(), "blank" | "srcdoc"))
-    })
+    crate::navigation::is_allowed_engine_navigation_url(raw)
 }
 fn history_url(raw: &str) -> Option<String> {
     if !allowed_address(raw) {
@@ -44,7 +31,19 @@ fn popup_url(url: Option<&CefString>) -> Option<String> {
         None
     }
 }
-pub(super) fn emit_popup(key: TabKey, target: Option<&CefString>, gesture: i32) {
+pub(super) fn emit_popup(
+    key: TabKey,
+    target: Option<&CefString>,
+    gesture: i32,
+    disposition: WindowOpenDisposition,
+) {
+    let background = match disposition {
+        WindowOpenDisposition::NEW_BACKGROUND_TAB => true,
+        WindowOpenDisposition::NEW_FOREGROUND_TAB
+        | WindowOpenDisposition::NEW_WINDOW
+        | WindowOpenDisposition::NEW_POPUP => false,
+        _ => return,
+    };
     if gesture != 0
         && let Some(url) = popup_url(target)
     {
@@ -54,6 +53,7 @@ pub(super) fn emit_popup(key: TabKey, target: Option<&CefString>, gesture: i32) 
                 id: key.id,
                 generation: key.generation,
                 url,
+                background,
             },
         );
     }
@@ -65,7 +65,8 @@ wrap_display_handler! {
         fn on_address_change(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, url: Option<&CefString>) {
             if !frame.is_some_and(|frame| frame.is_main() != 0) { return; }
             let Some(url) = url else { return; };
-            let url = url.to_string();
+            let actual_url = url.to_string();
+            let url = crate::navigation::home::model_url(&actual_url).to_owned();
             if let Ok(mut page) = self.page.write() { *page = url.clone(); }
             send_event(self.key, BrowserEvent::Source { id: self.key.id, generation: self.key.generation, url });
         }
@@ -163,15 +164,18 @@ wrap_request_handler! {
         }
         fn on_open_urlfrom_tab(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>,
             target_url: Option<&CefString>, disposition: WindowOpenDisposition, user_gesture: i32) -> i32 {
-            if disposition == WindowOpenDisposition::CURRENT_TAB { return 0; }
+            if disposition == WindowOpenDisposition::CURRENT_TAB {
+                return i32::from(!target_url.is_some_and(|url| allowed_engine_navigation(&url.to_string())));
+            }
             if matches!(disposition, WindowOpenDisposition::NEW_FOREGROUND_TAB |
                 WindowOpenDisposition::NEW_BACKGROUND_TAB | WindowOpenDisposition::NEW_WINDOW | WindowOpenDisposition::NEW_POPUP) {
-                emit_popup(self.key, target_url, user_gesture);
+                emit_popup(self.key, target_url, user_gesture, disposition);
                 return 1;
             }
             // Default save-to-disk remains CEF download handler; unknown
             // dispositions (including OS launch) do not open new windows.
-            i32::from(disposition != WindowOpenDisposition::SAVE_TO_DISK)
+            i32::from(disposition != WindowOpenDisposition::SAVE_TO_DISK
+                || !target_url.is_some_and(|url| crate::navigation::is_allowed_download_url(&url.to_string())))
         }
         fn on_render_process_terminated(&self, _browser: Option<&mut Browser>, status: TerminationStatus,
             error_code: i32, error_string: Option<&CefString>) {
@@ -182,33 +186,41 @@ wrap_request_handler! {
         }
         fn resource_request_handler(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>,
             request: Option<&mut Request>, is_navigation: i32, is_download: i32,
-            _initiator: Option<&CefString>, _disable_default_handling: Option<&mut i32>) -> Option<ResourceRequestHandler> {
-            // IO thread. Never read or write UI TLS, HWND, CEF tab object, or
-            // the Rc command queue from here. Avoid allocating handler for
-            // normal HTTP resources when the blocker is disabled.
-            let request = request?;
-            let uri = CefString::from(&request.url()).to_string();
-            // CEF produces a canonical URL. A quick scheme-prefix test
-            // avoids IDNA/path parsing for every ordinary subresource with
-            // blocking disabled; unusual URLs fall into the deny-handler path.
-            let network = uri.starts_with("https://") || uri.starts_with("http://");
-            let block_candidate = network && is_navigation == 0 && is_download == 0
-                && self.blocker.is_enabled() && matches!(request.resource_type(),
-                    ResourceType::IMAGE | ResourceType::SCRIPT | ResourceType::XHR | ResourceType::PING);
-            if network && !block_candidate && is_navigation == 0 { return None; }
-            Some(TabResource::new(self.blocker.clone(), self.page.clone(), block_candidate))
+            _initiator: Option<&CefString>, disable_default_handling: Option<&mut i32>) -> Option<ResourceRequestHandler> {
+            // IO thread. Never access UI state. Retain the handler for every
+            // callback-observed request, even with adblock disabled, so a
+            // redirected target is checked again. CEF 158 FollowRedirect calls
+            // Restart specifically to re-enter the request interception path.
+            if request.is_none() && let Some(disable) = disable_default_handling { *disable = 1; }
+            let block_candidate = is_navigation == 0 && is_download == 0
+                && request.is_some_and(|request| matches!(request.resource_type(),
+                    ResourceType::IMAGE | ResourceType::SCRIPT | ResourceType::XHR | ResourceType::PING));
+            Some(TabResource::new(self.blocker.clone(), self.page.clone(), block_candidate,
+                is_navigation != 0, is_download != 0))
         }
     }
 }
 
 wrap_resource_request_handler! {
-    struct TabResource { blocker: Blocker, page: Arc<RwLock<String>>, block_candidate: bool }
+    struct TabResource { blocker: Blocker, page: Arc<RwLock<String>>, block_candidate: bool, is_navigation: bool, is_download: bool }
     impl ResourceRequestHandler {
         fn on_before_resource_load(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>,
             request: Option<&mut Request>, _callback: Option<&mut Callback>) -> ReturnValue {
+            let Some(request) = request else { return ReturnValue::CANCEL; };
+            let request_url = CefString::from(&request.url()).to_string();
+            let allowed = if self.is_download {
+                crate::navigation::is_allowed_download_url(&request_url)
+            } else if self.is_navigation {
+                allowed_engine_navigation(&request_url)
+            } else {
+                crate::navigation::is_allowed_engine_resource_url(&request_url)
+            };
+            // Independent of the optional ad blocker. Never hand a file or
+            // unknown/custom OS protocol to the default resource loader.
+            if !allowed { return ReturnValue::CANCEL; }
             if self.block_candidate && self.blocker.is_enabled()
-                && let (Some(request), Ok(page)) = (request, self.page.read()) {
-                    let request_url = CefString::from(&request.url()).to_string();
+                && (request_url.starts_with("https://") || request_url.starts_with("http://"))
+                && let Ok(page) = self.page.read() {
                     // User-configured third-party domain block only; never
                     // intercept documents, media, downloads or certificates.
                     if self.blocker.should_block(&request_url, &page) {

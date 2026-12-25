@@ -84,6 +84,21 @@ try {
     Wait-Until $step { [ChromeRustQaWin32]::DynamicButtonCount($root,$owner) -eq 4 }
     Pass-Step $step
 
+    $step = 'native new tab renders local offline start page'
+    Wait-Until $step { (Address-Is '') -and [ChromeRustQaWin32]::TitleCount($root,$owner,'Новая вкладка') -eq 1 }
+    if ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+        $winPS=Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
+        $helper=Join-Path $PSScriptRoot 'InspectOfflineHome.ps1'
+        $inspect=Start-Process -FilePath $winPS -ArgumentList @('-NoProfile','-NonInteractive','-STA','-File',('"' + $helper + '"'),'-RootHandle',([string]$root.ToInt64()),'-OwnerPid',([string]$owner)) -PassThru
+        try {
+            if (!$inspect.WaitForExit(22000)) { Stop-Process -Id $inspect.Id -Force -ErrorAction SilentlyContinue; throw 'Owned offline-home UIA timed out.' }
+            if ($inspect.ExitCode -ne 0) { throw 'Offline-home renderer control not observed.' }
+        } finally { $inspect.Dispose() }
+        Pass-Step $step
+    } else {
+        Write-Host 'Offline renderer UIA check not attempted outside hosted QA (native blank tab title/address verified).';
+    }
+
     $step = 'second tab address navigation to Two'
     $beforeTwo = Completed '/two'
     [ChromeRustQaWin32]::Navigate($root,$owner,($base + '/two'))

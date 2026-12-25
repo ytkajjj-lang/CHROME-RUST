@@ -177,3 +177,20 @@ fn settings_wrapped_status_is_bounded_and_responsive() {
         assert_eq!(wrapped_text_dip("", scale(dpi, 200), dpi, 96), 24);
     }
 }
+
+#[test]
+fn bookmark_pages_reach_all_entries_and_clamp_after_removal() {
+    for len in [0usize, 1, 199, 200, 201, 4096] {
+        let mut next = 0;
+        for page in 0..len.div_ceil(BOOKMARK_PAGE_SIZE).max(1) {
+            let (start, end, actual) = bookmark_range(len, page);
+            assert_eq!(actual, page);
+            assert_eq!(start, next);
+            assert!(end - start <= BOOKMARK_PAGE_SIZE);
+            next = end;
+        }
+        assert_eq!(next, len);
+        let (_, end, _) = bookmark_range(len, usize::MAX);
+        assert_eq!(end, len);
+    }
+}

@@ -67,3 +67,9 @@ For the separately verified x86 bundle add `-Architecture x86`. The smoke valida
 - `python -B -m unittest discover -s qa -p 'test_*fixture.py' -v`: combined HTTP fixture protocol tests.
 
 Actual results must be read from the matching GitHub Actions run. Never mark unavailable native UIA or phase as pass.
+
+### Harmless native navigation-policy QA
+
+`-Security` runs only in disposable hosted Windows CI. Uses the unregistered inert marker URI and a nonexistent local file within its fresh temporary QA folder. Trusted owned UIA clicks exercise page navigation and inert popup; exact owned address attempts verify explicit rejection. The same renderer supplies fresh local receipts, the committed HTTP session and owned tab/top-level-window counts remain unchanged, no marker file or download appears, and ordinary loopback HTTP navigation still works. No handler registration, OS launch, real external protocol, remote file path, protected or personal data, or universal malware-safety guarantee. Wire tests are separate from native execution.
+
+The final beta.4 video proof uses two **pinned local synthetic** VP9 streams in `fixtures/` (ffprobe-confirmed silent 720p30, SHA-256); no FFmpeg is required on Windows and missing/corrupt fixtures fail rather than SKIP. New-tab proof inspects the actual local renderer search edit in the owned HWND, without network navigation or global input. Neutral blob and inert protocol/file security QA verifies stale address/session protection and continued local HTTP; this is not an exploit or malware test. Baseline beta.3 A/B is one same-runner sequential fixture comparison, not GPU or Internet speed assurance.

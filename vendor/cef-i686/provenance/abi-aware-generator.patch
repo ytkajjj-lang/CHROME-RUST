@@ -1,0 +1,151 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -1,15 +1,8 @@
+ [workspace]
+ resolver = "2"
+ 
+-members = [
+-    "download-cef",
+-    "get-latest",
+-    "update-bindings",
+-    "export-cef-dir",
+-    "sys",
+-    "cef",
+-    "examples/*",
+-]
++members = ["download-cef", "update-bindings"]
++exclude = ["sys", "cef", "examples", "export-cef-dir", "get-latest"]
+ 
+ [workspace.package]
+ version = "158.1.1+158.0.7"
+--- a/update-bindings/src/parse_tree.rs
++++ b/update-bindings/src/parse_tree.rs
+@@ -81,6 +81,7 @@
+ 
+ struct SignatureRef<'a> {
+     name: String,
++    callback_abi: Option<&'a syn::LitStr>,
+     inputs: Vec<FnArgRef<'a>>,
+     output: Option<&'a syn::Type>,
+     merged_params: OnceCell<Vec<MergedParam>>,
+@@ -1357,7 +1358,7 @@
+         else {
+             return Err(Unrecognized::FieldType);
+         };
+-        if abi.value() != "C" {
++        if !matches!(abi.value().as_str(), "C" | "stdcall") {
+             return Err(Unrecognized::FieldType);
+         }
+ 
+@@ -1377,6 +1378,7 @@
+ 
+         Ok(Self {
+             name,
++            callback_abi: Some(abi),
+             inputs,
+             output,
+             merged_params: Default::default(),
+@@ -2553,6 +2555,7 @@
+         });
+ 
+         let wrapped_methods = s.methods.iter().map(|m| {
++            let callback_abi = m.callback_abi.expect("field callback must retain original ABI");
+             let name = &m.name;
+             let rust_method_name = make_rust_method_name(name);
+             let name = format_ident!("{name}");
+@@ -2619,7 +2622,7 @@
+             }
+ 
+             quote! {
+-                extern "C" fn #name<I: #impl_trait, R: Rc>(#(#args),*) #output {
++                extern #callback_abi fn #name<I: #impl_trait, R: Rc>(#(#args),*) #output {
+                     #wrapped_args
+                     #call_impl
+                     #unwrapped_args
+@@ -3107,6 +3110,7 @@
+         });
+ 
+         let wrapped_methods = s.methods.iter().map(|m| {
++            let callback_abi = m.callback_abi.expect("field callback must retain original ABI");
+                 let name = &m.name;
+                 let rust_method_name = make_rust_method_name(name);
+                 let name = format_ident!("{name}");
+@@ -3173,7 +3177,7 @@
+                 }
+ 
+                 quote! {
+-                    extern "C" fn #name<I: #impl_trait, R: Rc>(#(#args),*) #output {
++                    extern #callback_abi fn #name<I: #impl_trait, R: Rc>(#(#args),*) #output {
+                         #wrapped_args
+                         #call_impl
+                         #unwrapped_args
+@@ -3826,6 +3830,7 @@
+                         ..
+                     }) => Some(SignatureRef {
+                         name: ident.to_string(),
++                        callback_abi: None,
+                         inputs: inputs
+                             .iter()
+                             .map(|arg| match arg {
+--- a/cef/src/rc.rs
++++ b/cef/src/rc.rs
+@@ -341,13 +341,23 @@
+     }
+ }
+ 
+-extern "C" fn add_ref<T, I>(this: *mut cef_base_ref_counted_t) {
++// CEF_CALLBACK on i686 Windows is stdcall in the official raw bindings.
++macro_rules! cef_ref_callback {
++    ($vis:vis fn $name:ident<$t:ident, $i:ident>($arg:ident: $arg_ty:ty) $(-> $ret:ty)? $body:block) => {
++        #[cfg(all(target_os = "windows", target_arch = "x86"))]
++        $vis extern "stdcall" fn $name<$t, $i>($arg: $arg_ty) $(-> $ret)? $body
++        #[cfg(not(all(target_os = "windows", target_arch = "x86")))]
++        $vis extern "C" fn $name<$t, $i>($arg: $arg_ty) $(-> $ret)? $body
++    };
++}
++
++cef_ref_callback! { fn add_ref<T, I>(this: *mut cef_base_ref_counted_t) {
+     let obj = RcImpl::<T, I>::get(this.cast());
+ 
+     obj.ref_count.fetch_add(1, Ordering::Relaxed);
+-}
+-
+-extern "C" fn has_one_ref<T, I>(this: *mut cef_base_ref_counted_t) -> i32 {
++} }
++
++cef_ref_callback! { fn has_one_ref<T, I>(this: *mut cef_base_ref_counted_t) -> i32 {
+     let obj = RcImpl::<T, I>::get(this.cast());
+ 
+     if obj.ref_count.load(Ordering::Relaxed) == 1 {
+@@ -355,9 +365,9 @@
+     } else {
+         0
+     }
+-}
+-
+-extern "C" fn has_at_least_one_ref<T, I>(this: *mut cef_base_ref_counted_t) -> i32 {
++} }
++
++cef_ref_callback! { fn has_at_least_one_ref<T, I>(this: *mut cef_base_ref_counted_t) -> i32 {
+     let obj = RcImpl::<T, I>::get(this.cast());
+ 
+     if obj.ref_count.load(Ordering::Relaxed) >= 1 {
+@@ -365,9 +375,9 @@
+     } else {
+         0
+     }
+-}
+-
+-pub extern "C" fn release<T, I>(this: *mut cef_base_ref_counted_t) -> i32 {
++} }
++
++cef_ref_callback! { pub fn release<T, I>(this: *mut cef_base_ref_counted_t) -> i32 {
+     let obj = RcImpl::<T, I>::get(this.cast());
+ 
+     if obj.ref_count.fetch_sub(1, Ordering::Release) != 1 {
+@@ -377,4 +387,4 @@
+         let _: Box<RcImpl<T, I>> = unsafe { Box::from_raw(this.cast()) };
+         1
+     }
+-}
++} }

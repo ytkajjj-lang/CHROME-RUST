@@ -7,13 +7,14 @@ param(
     [switch]$SessionRestart,
     [switch]$History,
     [switch]$Settings,
+    [switch]$Security,
     [switch]$Downloads,
     [switch]$Media,
     [int]$StartupSeconds = 20
 )
 $ErrorActionPreference = 'Stop'
-if ($Manual -and ($Extended -or $SessionRestart -or $Downloads -or $Media -or $History -or $Settings)) { throw '-Manual cannot be combined with automated control/restart checks.' }
-if (($History -and ($Extended -or $SessionRestart -or $Downloads -or $Media -or $Settings)) -or ($Settings -and ($Extended -or $SessionRestart -or $Downloads -or $Media))) { throw '-History and -Settings each require their own pristine profile.' }
+if ($Manual -and ($Extended -or $SessionRestart -or $Downloads -or $Media -or $History -or $Settings -or $Security)) { throw '-Manual cannot be combined with automated control/restart checks.' }
+if (($History -and ($Extended -or $SessionRestart -or $Downloads -or $Media -or $Settings -or $Security)) -or ($Settings -and ($Extended -or $SessionRestart -or $Downloads -or $Media -or $Security)) -or ($Security -and ($Extended -or $SessionRestart -or $Downloads -or $Media -or $History -or $Settings))) { throw '-History, -Settings and -Security each require a pristine profile.' }
 if ($env:OS -ne 'Windows_NT') { throw 'Windows smoke requires Windows.' }
 $exePath = (Resolve-Path -LiteralPath $Exe).Path
 $bundle = Split-Path -Parent $exePath
@@ -49,9 +50,9 @@ function Read-PeMachine([string]$Path) {
 
 $entries = @($bundleManifest.files.PSObject.Properties)
 if ($bundleManifest.app_version -eq '0.1.0-beta.4') {
-    $required += 'brand.ico'
-    $expectedCount = if ($Architecture -eq 'x86') {237} else {238}
-    if ($entries.Count -ne $expectedCount) { throw 'Unexpected beta.4 runtime plus brand icon file count.' }
+    $required += @('brand.ico','LICENSE-CEF-RS-MIT.txt')
+    $expectedCount = if ($Architecture -eq 'x86') {238} else {239}
+    if ($entries.Count -ne $expectedCount) { throw 'Unexpected beta.4 runtime, brand icon and CEF-rs MIT license file count.' }
 }
 foreach ($name in $required) {
     if ($name -notin $entries.Name) { throw "Missing CEF manifest entry: $name" }
@@ -77,7 +78,7 @@ foreach ($image in @('chrome-rust.exe','chrome-rust.dll','libcef.dll','chrome_el
 }
 Write-Host "Verified CEF bundle: $($entries.Count) files; architecture=$Architecture, PE machine=0x$($expectedMachine.ToString('x4'))"
 
-$fixtureName = if ($Media) { 'media_fixture.py' } else { 'fixture_server.py' }
+$fixtureName = if ($Media) { 'media_fixture.py' } elseif ($Security) {'security_fixture.py'} else { 'fixture_server.py' }
 $fixturePath = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot $fixtureName)).Path
 $pythonCommand = (Get-Command $Python -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 if ([string]::IsNullOrWhiteSpace($pythonCommand)) { throw 'Python application not found.' }
@@ -137,6 +138,9 @@ try {
     if ($Media) {
         & (Join-Path $PSScriptRoot 'media-controls.ps1') -Browser $browser -Manifest $manifest -RequestLog $log -DownloadDirectory $downloadDirectory -QaDirectory $qa -TimeoutSeconds 90
     }
+    if ($Security) {
+        & (Join-Path $PSScriptRoot 'security-controls.ps1') -Browser $browser -Manifest $manifest -RequestLog $log -ProfileDirectory $profile -DownloadDirectory $downloadDirectory -QaDirectory $qa -TimeoutSeconds 45
+    }
     if ($SessionRestart) {
         & (Join-Path $PSScriptRoot 'session-restart.ps1') -Browser $browser -Manifest $manifest -RequestLog $log -ProfileDirectory $profile -DownloadDirectory $downloadDirectory -QaDirectory $qa -Exe $exePath -TimeoutSeconds 60
     } elseif ($History) {
@@ -184,5 +188,5 @@ try {
         $server.Refresh()
         if (!$server.HasExited) { Stop-Process -Id $server.Id -ErrorAction SilentlyContinue }
     }
-    Write-Host "QA result: $(if ($passed) { if ($SessionRestart) {'PASS session restart/exit'} elseif ($History) {'PASS history restart/exit'} elseif ($Settings) {'PASS settings restart/exit'} elseif ($Media) {'PASS media/exit'} elseif ($Downloads) {'PASS downloads/exit'} elseif ($Extended) {'PASS extended/exit'} else {'PASS startup/exit only'} } else {'FAIL'}). Evidence: $qa"
+    Write-Host "QA result: $(if ($passed) { if ($SessionRestart) {'PASS session restart/exit'} elseif ($History) {'PASS history restart/exit'} elseif ($Settings) {'PASS settings restart/exit'} elseif ($Security) {'PASS inert security/exit'} elseif ($Media) {'PASS media/exit'} elseif ($Downloads) {'PASS downloads/exit'} elseif ($Extended) {'PASS extended/exit'} else {'PASS startup/exit only'} } else {'FAIL'}). Evidence: $qa"
 }

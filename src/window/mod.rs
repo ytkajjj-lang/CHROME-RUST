@@ -7,6 +7,7 @@ use std::{
     collections::BTreeMap,
     ffi::c_void,
     mem, ptr,
+    time::Instant,
 };
 use windows::{
     Win32::Foundation::{HWND, RECT},
@@ -16,6 +17,7 @@ use windows::{
 mod brand;
 mod chrome;
 mod controls;
+mod feedback;
 mod ffi;
 mod history;
 mod keyboard;
@@ -24,6 +26,7 @@ mod messages;
 mod paint;
 mod panels;
 mod settings;
+mod shortcuts;
 mod tabs;
 mod theme;
 mod visual;
@@ -69,6 +72,9 @@ const ID_SETTINGS_GEAR: usize = 41;
 const ID_SETTINGS_GAMING: usize = 44;
 const ID_SETTINGS_LOW_MEMORY: usize = 42;
 const ID_SETTINGS_RESOURCES: usize = 43;
+const ID_BOOKMARK_PAGE_PREV: usize = 45;
+const ID_BOOKMARK_PAGE_NEXT: usize = 46;
+const ID_BOOKMARK_PAGE_INFO: usize = 47;
 const FIRST_DYNAMIC: usize = 100;
 const TAB_CONTAINER_CLASS: &str = "ChromeRustTabContainer";
 struct Control {
@@ -87,7 +93,8 @@ struct TabControl {
 struct PanelRow {
     key: (u64, u8),
     controls: Vec<Handle>,
-    history_url: Option<String>,
+    stable_url: Option<String>,
+    cached_caption: Option<String>,
 }
 struct State {
     hwnd: Cell<Handle>,
@@ -100,6 +107,8 @@ struct State {
     panel_rows: RefCell<Vec<PanelRow>>,
     panel: Cell<Panel>,
     panel_offset: Cell<usize>,
+    bookmark_page: Cell<usize>,
+    bookmark_entries: RefCell<Vec<(String, String)>>,
     full: Cell<bool>,
     saved: Cell<Option<Placement>>,
     next_id: Cell<usize>,
@@ -111,6 +120,7 @@ struct State {
     icon_large: Cell<Handle>,
     hover: Cell<Handle>,
     status_base: RefCell<String>,
+    action_until: Cell<Option<Instant>>,
     bg: Handle,
     button_bg: Handle,
 }
@@ -180,6 +190,8 @@ impl Window {
                 panel_rows: RefCell::new(Vec::new()),
                 panel: Cell::new(Panel::None),
                 panel_offset: Cell::new(0),
+                bookmark_page: Cell::new(0),
+                bookmark_entries: RefCell::new(Vec::new()),
                 full: Cell::new(false),
                 saved: Cell::new(None),
                 next_id: Cell::new(FIRST_DYNAMIC),
@@ -191,6 +203,7 @@ impl Window {
                 icon_large: Cell::new(NULL),
                 hover: Cell::new(NULL),
                 status_base: RefCell::new("Готово".into()),
+                action_until: Cell::new(None),
                 bg: CreateSolidBrush(BACKGROUND),
                 button_bg: CreateSolidBrush(CONTROL),
             });

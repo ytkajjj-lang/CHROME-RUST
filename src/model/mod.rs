@@ -24,6 +24,10 @@ pub struct Tab {
     pub generation: u64,
     pub url: String,
     pub title: String,
+    /// Non-restorable engine content never inherits the preceding site's
+    /// displayed address/title or origin-dependent controls. Only this inert
+    /// label is kept in memory; no opaque document URL is persisted.
+    pub transient_address: Option<&'static str>,
     /// Whether an engine browser exists or creation is reserved (not document load).
     pub loaded: bool,
     /// Set from engine history events. Reset on browser disposal.
@@ -38,11 +42,20 @@ impl Tab {
             generation: 1,
             url,
             title,
+            transient_address: None,
             loaded: false,
             can_go_back: false,
             can_go_forward: false,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BookmarkChange {
+    Added,
+    Removed,
+    InvalidAddress,
+    AtCapacity,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,10 +136,27 @@ impl Model {
 
     /// Add and activate a lazy tab. If at capacity, leave existing tabs intact.
     pub fn new_tab(&mut self, raw_url: impl AsRef<str>) -> u64 {
-        if self.tabs.len() >= MAX_TABS {
+        let Some(id) = self.append_tab(raw_url.as_ref()) else {
             return self.active;
+        };
+        self.active = id;
+        id
+    }
+
+    /// User-requested background tab retains the current active page/focus and
+    /// is loaded lazily only on selection. Preserve the active-tab invariant.
+    pub fn new_background_tab(&mut self, raw_url: impl AsRef<str>) -> Option<u64> {
+        let id = self.append_tab(raw_url.as_ref())?;
+        if self.active == 0 {
+            self.active = id;
         }
-        let raw_url = raw_url.as_ref();
+        Some(id)
+    }
+
+    fn append_tab(&mut self, raw_url: &str) -> Option<u64> {
+        if self.tabs.len() >= MAX_TABS {
+            return None;
+        }
         let url = if is_allowed_navigation_url(raw_url) {
             raw_url.to_string()
         } else {
@@ -139,8 +169,7 @@ impl Model {
         };
         let id = self.allocate_id();
         self.tabs.push(Tab::new(id, url, title));
-        self.active = id;
-        id
+        Some(id)
     }
 
     pub fn select(&mut self, id: u64) -> bool {
@@ -199,6 +228,44 @@ impl Model {
         Some(self.active)
     }
 
+    /// Apply a committed engine source without confusing a blob/data/internal
+    /// document with the previous network site. Non-restorable content maps to
+    /// an inert blank session entry and a distinct non-navigable display label.
+    pub fn apply_source(&mut self, id: u64, raw_url: &str) -> bool {
+        let Some(tab) = self.tab_mut(id) else {
+            return false;
+        };
+        let (url, transient, title) = if is_allowed_navigation_url(raw_url) {
+            (
+                raw_url,
+                None,
+                if raw_url == BLANK_URL {
+                    NEW_TAB_TITLE
+                } else {
+                    ""
+                },
+            )
+        } else {
+            let scheme = raw_url
+                .split_once(':')
+                .map(|(scheme, _)| scheme.to_ascii_lowercase());
+            let label = match scheme.as_deref() {
+                Some("data") => "data: [временная страница]",
+                Some("blob") => "blob: [временная страница]",
+                Some("chrome-error") => "chrome-error: [ошибка страницы]",
+                _ => "about:internal [внутренняя страница]",
+            };
+            (BLANK_URL, Some(label), NEW_TAB_TITLE)
+        };
+        let changed = tab.url != url || tab.transient_address != transient;
+        if changed {
+            tab.url = url.to_owned();
+            tab.transient_address = transient;
+            tab.title = title.to_owned();
+        }
+        changed
+    }
+
     /// Change controller lifecycle; callbacks carrying an earlier generation must be discarded.
     pub fn set_loaded(&mut self, id: u64, loaded: bool) -> bool {
         let Some(tab) = self.tab_mut(id) else {
@@ -212,6 +279,9 @@ impl Model {
             tab.can_go_back = false;
             tab.can_go_forward = false;
         }
+        if !loaded {
+            tab.transient_address = None;
+        }
         tab.loaded = loaded;
         true
     }
@@ -220,25 +290,31 @@ impl Model {
         safe_persist_url(url).is_some_and(|url| self.bookmarks.iter().any(|b| b.url == url))
     }
 
-    /// Returns true when added; false when removed, invalid or at capacity.
-    pub fn bookmark_toggle(&mut self, raw_url: &str, title: &str) -> bool {
+    /// Preserve the specific result so an invalid address or capacity error is
+    /// never reported to the user as a successful removal.
+    pub fn bookmark_change(&mut self, raw_url: &str, title: &str) -> BookmarkChange {
         let Some(url) = safe_persist_url(raw_url) else {
-            return false;
+            return BookmarkChange::InvalidAddress;
         };
         if url == BLANK_URL {
-            return false;
+            return BookmarkChange::InvalidAddress;
         }
         if let Some(index) = self.bookmarks.iter().position(|b| b.url == url) {
             self.bookmarks.remove(index);
-            return false;
+            return BookmarkChange::Removed;
         }
         if self.bookmarks.len() >= MAX_BOOKMARKS {
-            return false;
+            return BookmarkChange::AtCapacity;
         }
         self.bookmarks.push(Bookmark {
             title: safe_title(title, raw_url, &url),
             url,
         });
-        true
+        BookmarkChange::Added
+    }
+
+    /// Compatibility with earlier pure model call sites.
+    pub fn bookmark_toggle(&mut self, raw_url: &str, title: &str) -> bool {
+        self.bookmark_change(raw_url, title) == BookmarkChange::Added
     }
 }

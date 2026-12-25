@@ -12,6 +12,9 @@ impl App {
         } else {
             self.downloads.maintain();
         }
+        if let Some(notice) = self.downloads.take_notice() {
+            self.status(notice);
+        }
         self.tick_updates();
         while let Ok(result) = self.writer.reports.try_recv() {
             if let Err(e) = result {
@@ -62,6 +65,9 @@ impl App {
                 self.focus_pending = None;
                 self.window.focus_address();
             }
+            Command::FocusContent => {
+                self.focus_page();
+            }
             Command::Back => {
                 if let Some(v) = self.active_view()
                     && let Err(e) = v.go_back()
@@ -94,18 +100,24 @@ impl App {
             Command::ToggleBookmark => {
                 let t = self.model.active();
                 let (u, title) = (t.url.clone(), t.title.clone());
-                let added = self.model.bookmark_toggle(&u, &title);
-                self.dirty = true;
-                self.refresh_bookmarks();
-                self.status(if added {
-                    "Закладка добавлена."
-                } else {
-                    "Закладка удалена или адрес не подходит."
+                use crate::model::BookmarkChange;
+                let result = self.model.bookmark_change(&u, &title);
+                if matches!(result, BookmarkChange::Added | BookmarkChange::Removed) {
+                    self.dirty = true;
+                    self.refresh_bookmarks();
+                    self.update_active_chrome(false);
+                }
+                self.status(match result {
+                    BookmarkChange::Added => "Закладка добавлена.",
+                    BookmarkChange::Removed => "Закладка удалена.",
+                    BookmarkChange::InvalidAddress => "Этот адрес не подходит для закладки.",
+                    BookmarkChange::AtCapacity => "Достигнут предел закладок. Удалите ненужную.",
                 });
             }
-            Command::OpenBookmark(i) => {
-                if let Some(b) = self.model.bookmarks.get(i) {
-                    let url = b.url.clone();
+            Command::OpenBookmarkUrl(url) => {
+                // The exact clicked URL remains correct if rows reorder while
+                // a native command is pending. Never target a stale index.
+                if self.model.bookmarks.iter().any(|b| b.url == url) {
                     self.navigate_url(url);
                 }
             }
@@ -153,14 +165,7 @@ impl App {
                     self.status(&e.to_string());
                 }
             }
-            Command::OpenDownloadFolder(id) => {
-                if let Some(path) = self.downloads.path(id)
-                    && let Some(dir) = path.parent()
-                    && let Err(e) = std::process::Command::new("explorer.exe").arg(dir).spawn()
-                {
-                    self.status(&e.to_string());
-                }
-            }
+            Command::OpenDownloadFolder(id) => self.open_completed_download_folder(id),
             Command::Resize => self.sync_views(),
             Command::Tick => self.tick(),
             Command::CloseWindow => self.request_exit(),

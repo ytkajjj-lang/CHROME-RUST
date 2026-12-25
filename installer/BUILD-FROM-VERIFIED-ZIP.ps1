@@ -88,8 +88,8 @@ $critical = @('chrome-rust.exe','chrome-rust.dll','libcef.dll','chrome_elf.dll',
 if ($Architecture -eq 'x64') { $critical += 'dxcompiler.dll' }
 $brandIcon = $null
 if ($Version -eq '0.1.0-beta.4') {
-    $critical += 'brand.ico'
-    $expectedCount += 1
+    $critical += @('brand.ico', 'LICENSE-CEF-RS-MIT.txt')
+    $expectedCount += 2
     $brandIcon = Join-Path (Split-Path -Parent $PSScriptRoot) 'src/window/brand.ico'
     if (!(Test-Path -LiteralPath $brandIcon -PathType Leaf)) { throw 'Missing beta.4 host-owned brand.ico.' }
 }
@@ -115,6 +115,11 @@ foreach ($entry in $entries) {
         throw "Payload hash mismatch: $relative"
     }
     if ($relative -match '\.(exe|dll)$') { Assert-PeArchitecture $path }
+}
+if ($Version -eq '0.1.0-beta.4' -and
+    (Get-FileHash -LiteralPath (Join-Path $payload 'LICENSE-CEF-RS-MIT.txt') -Algorithm SHA256).Hash -ne
+    '968a067d2458015543add393bbde51ef3f330ea122cf7b3380ea62e5a8945aee') {
+    throw 'Missing or altered upstream CEF-rs MIT license.'
 }
 $actual = @(Get-ChildItem -LiteralPath $payload -Recurse -File -Force | ForEach-Object {
     $_.FullName.Substring($prefix.Length).Replace('\','/')
@@ -160,5 +165,5 @@ $setupName = "$setupBase.exe"
 $setup = Join-Path $outputFull $setupName
 if (!(Test-Path -LiteralPath $setup -PathType Leaf)) { throw 'Expected installer EXE absent.' }
 $digest = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
-[IO.File]::WriteAllText((Join-Path $outputFull 'SHA256-Setup.txt'), "$digest  $setupName`n", [Text.Encoding]::ASCII)
+[IO.File]::WriteAllText((Join-Path $outputFull $(if ($Version -eq '0.1.0-beta.4') {"SHA256-Setup-$Architecture.txt"} else {'SHA256-Setup.txt'})), "$digest  $setupName`n", [Text.Encoding]::ASCII)
 Write-Host "Built installer EXE: $setup; SHA256: $digest. Real install/launch/uninstall verification still required."

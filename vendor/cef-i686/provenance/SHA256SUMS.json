@@ -1,0 +1,11 @@
+{
+  "upstream_source_archive_sha256": "06bdc9bdb47b45489faaddb23d1d16f89b2e340e6b983880ede46630cf8b24bc",
+  "upstream_published_cef_crate_sha256": "cda3f0e9aeb51f330a523b065cb3d5cf393e71a8552b3699f4f617c19de3a9b1",
+  "official_raw_i686_sha256": "2c02493955f5ab8245eee962d5299ebc66818705ceecb5204a78e018efb21273",
+  "generated_i686_wrapper_sha256": "edd56e42b2227aa003dd98367393e08ce320d98afcd3bedf7c336deb7d677156",
+  "patched_rc_sha256": "e81378373b928e81a0502355308c9e84798c1c5ad0e96105ef36ec5f431ad333",
+  "generator_lock_sha256": "b1342d8b66d55d061184ad3c72a7467a6c1edb55f15b7f4a3bbf2670fa53bdbf",
+  "generator_patch_sha256": "dea31bdf2d0c99dcc764d7569b50598b7229330078c416244a85b2b0a3ca8a6a",
+  "upstream_license_mit_sha256": "968a067d2458015543add393bbde51ef3f330ea122cf7b3380ea62e5a8945aee",
+  "upstream_license_apache_sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+}

@@ -4,6 +4,9 @@ use super::*;
 /// Проверяет, можно ли восстанавливать/загружать URL в браузере.
 /// Используется для валидации файла сессии.
 pub fn is_allowed_navigation_url(raw: &str) -> bool {
+    if raw.chars().any(char::is_control) || raw.contains('\\') {
+        return false;
+    }
     if raw == BLANK_URL {
         return true;
     }
@@ -12,13 +15,118 @@ pub fn is_allowed_navigation_url(raw: &str) -> bool {
     {
         return parse_http_url(raw).is_some();
     }
-    match Url::parse(raw) {
-        Ok(url) => match url.scheme() {
-            "file" => url.path().len() > 1,
-            _ => false,
-        },
-        Err(_) => false,
+    false
+}
+
+#[cfg(any(windows, test))]
+const PDF_EXTENSION_ID: &str = "mhjfbmdgcfjbbpaeojofohoefgiehjai";
+
+#[cfg(any(windows, test))]
+fn allowed_internal_authority(url: &Url, host: &str) -> bool {
+    url.host_str() == Some(host)
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+}
+
+// Internal URLs are validated only for engine callbacks; they are never inputs
+// to the address bar, session restoration or OS shell.
+#[cfg(any(windows, test))]
+fn allowed_blob_or_data(raw: &str) -> bool {
+    let Some((scheme, rest)) = raw.split_once(':') else {
+        return false;
+    };
+    if raw.chars().any(char::is_control) {
+        return false;
     }
+    if scheme.eq_ignore_ascii_case("data") {
+        return rest.contains(',');
+    }
+    if !scheme.eq_ignore_ascii_case("blob") || rest.contains('\\') {
+        return false;
+    }
+    // Chromium also creates blob URLs for opaque (sandboxed) documents.
+    if let Some(id) = rest.strip_prefix("null/") {
+        return !id.is_empty();
+    }
+    let Ok(origin_url) = Url::parse(rest) else {
+        return false;
+    };
+    match origin_url.scheme() {
+        "http" | "https" => is_allowed_navigation_url(rest) && origin_url.path().len() > 1,
+        "chrome-extension" => allowed_internal_authority(&origin_url, PDF_EXTENSION_ID),
+        _ => false,
+    }
+}
+
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EngineUse {
+    Navigation,
+    Resource,
+    Download,
+}
+
+// Classify by exact scheme before parsing; ordinary HTTP(S) uses a single
+// strict URL parse, unknown schemes require no URL parser allocation. CEF
+// provides canonical URLs, but do not assume missing/malformed URLs are safe.
+#[cfg(any(windows, test))]
+fn engine_url_allowed(raw: &str, usage: EngineUse) -> bool {
+    let Some(scheme) = explicit_scheme(raw) else {
+        return false;
+    };
+    if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
+        return is_allowed_navigation_url(raw);
+    }
+    if scheme.eq_ignore_ascii_case("blob") || scheme.eq_ignore_ascii_case("data") {
+        return allowed_blob_or_data(raw);
+    }
+    if usage == EngineUse::Download || raw.chars().any(char::is_control) || raw.contains('\\') {
+        return false;
+    }
+    if scheme.eq_ignore_ascii_case("about") {
+        return Url::parse(raw)
+            .is_ok_and(|url| matches!(url.path(), "blank" | "srcdoc") && url.host().is_none());
+    }
+    if scheme.eq_ignore_ascii_case("chrome-error") {
+        return Url::parse(raw).is_ok_and(|url| allowed_internal_authority(&url, "chromewebdata"));
+    }
+    if scheme.eq_ignore_ascii_case("chrome-extension") {
+        return Url::parse(raw).is_ok_and(|url| allowed_internal_authority(&url, PDF_EXTENSION_ID));
+    }
+    if usage == EngineUse::Resource {
+        if scheme.eq_ignore_ascii_case("ws") || scheme.eq_ignore_ascii_case("wss") {
+            return raw
+                .split_once(':')
+                .is_some_and(|(_, rest)| rest.starts_with("//"))
+                && Url::parse(raw).is_ok_and(|url| url.host().is_some());
+        }
+        if scheme.eq_ignore_ascii_case("chrome") {
+            return Url::parse(raw).is_ok_and(|url| allowed_internal_authority(&url, "resources"));
+        }
+    }
+    false
+}
+
+/// Engine-generated frame navigation, not a user-entered address. No file or
+/// unknown protocol, no generic chrome://, only the built-in PDF extension.
+#[cfg(any(windows, test))]
+pub(crate) fn is_allowed_engine_navigation_url(raw: &str) -> bool {
+    engine_url_allowed(raw, EngineUse::Navigation)
+}
+
+/// Non-navigation resource loads may use WebSockets or Chromium's own built-in
+/// resource host. This does not grant any additional renderer permissions.
+#[cfg(any(windows, test))]
+pub(crate) fn is_allowed_engine_resource_url(raw: &str) -> bool {
+    engine_url_allowed(raw, EngineUse::Resource)
+}
+
+/// A save-to-disk request still has to be handled by the browser's download
+/// manager. No file or unknown OS protocol is an allowed source.
+#[cfg(any(windows, test))]
+pub(crate) fn is_allowed_download_url(raw: &str) -> bool {
+    engine_url_allowed(raw, EngineUse::Download)
 }
 
 /// Хост URL в нижнем регистре без завершающей точки.
@@ -83,7 +191,7 @@ pub fn sanitize_url_for_log(raw: &str) -> String {
     let Ok(mut url) = Url::parse(raw) else {
         return "[invalid URL]".to_owned();
     };
-    if !matches!(url.scheme(), "http" | "https" | "file") {
+    if !matches!(url.scheme(), "http" | "https") {
         return "[redacted URL]".to_owned();
     }
     if (!url.username().is_empty() || url.password().is_some())

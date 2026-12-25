@@ -6,6 +6,7 @@ use super::state::{BrowserSlot, EventQueue, TabKey, UiState, insert_ui_state, re
 use crate::app_types::CommandQueue;
 use crate::blocker::Blocker;
 use crate::downloads::DownloadManager;
+use crate::navigation::home;
 use cef::*;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -48,7 +49,7 @@ impl View {
     pub fn current_url(&self) -> Option<String> {
         let frame = self.live().ok()?.main_frame()?;
         let url = CefString::from(&frame.url()).to_string();
-        (!url.is_empty()).then_some(url)
+        (!url.is_empty()).then(|| home::model_url(&url).to_owned())
     }
     pub fn navigate(&self, url: &str) -> Result<(), String> {
         if !allowed_address(url) {
@@ -58,7 +59,7 @@ impl View {
         let frame = browser
             .main_frame()
             .ok_or_else(|| "Страница ещё не готова.".to_string())?;
-        frame.load_url(Some(&CefString::from(url)));
+        frame.load_url(Some(&CefString::from(home::engine_url(url))));
         Ok(())
     }
     pub fn go_back(&self) -> Result<(), String> {
@@ -236,7 +237,7 @@ pub fn create_view(
     let accepted = browser_host_create_browser(
         Some(&window),
         Some(&mut client),
-        Some(&CefString::from(initial_url)),
+        Some(&CefString::from(home::engine_url(initial_url))),
         Some(&BrowserSettings::default()),
         None,
         None,

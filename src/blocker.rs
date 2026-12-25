@@ -1,4 +1,4 @@
-use crate::navigation::{host_of, site_key_from_host};
+use crate::navigation::host_of;
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -50,8 +50,8 @@ impl Blocker {
         rules.enabled = enabled;
         rules.exceptions = exceptions
             .iter()
-            .filter_map(|s| domain_rule(s))
-            .take(MAX_RULES)
+            .filter_map(|s| exact_exception_host(s))
+            .take(1024)
             .collect();
     }
     pub fn is_enabled(&self) -> bool {
@@ -67,12 +67,9 @@ impl Blocker {
         let (Some(request), Some(page)) = (host_of(request_uri), host_of(page_uri)) else {
             return false;
         };
-        let request_site = site_key_from_host(&request);
-        let page_site = site_key_from_host(&page);
-        if request_site == page_site
-            || rules.exceptions.contains(&page_site)
-            || rules.exceptions.contains(&page)
-        {
+        // Exact host semantics avoid accidentally exempting unrelated tenants
+        // on a shared domain/public suffix. This optional filter is not AV.
+        if request == page || rules.exceptions.contains(&page) {
             return false;
         }
         rules
@@ -80,6 +77,19 @@ impl Blocker {
             .iter()
             .any(|d| request == *d || request.strip_suffix(d).is_some_and(|p| p.ends_with('.')))
     }
+}
+
+fn exact_exception_host(raw: &str) -> Option<String> {
+    let raw = raw.trim_end_matches('.');
+    if raw.is_empty()
+        || raw.len() > 253
+        || raw.chars().any(|c| c.is_control() || c.is_whitespace())
+        || raw.contains(['@', '/', '\\', '?', '#', '%'])
+    {
+        return None;
+    }
+    let host = url::Host::parse(raw).ok()?.to_string().to_ascii_lowercase();
+    (!host.is_empty() && host.len() <= 253).then_some(host)
 }
 
 fn domain_rule(raw: &str) -> Option<String> {
@@ -118,6 +128,9 @@ mod tests {
         assert!(b.should_block(req, page));
         b.configure(true, &["site.test".into()]);
         assert!(!b.should_block(req, page));
+        assert!(b.should_block(req, "https://sub.site.test/"));
+        b.configure(true, &["localhost".into()]);
+        assert!(!b.should_block(req, "http://localhost:8080/"));
     }
     #[test]
     fn only_domain_boundary_and_third_party() {

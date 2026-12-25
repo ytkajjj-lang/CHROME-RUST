@@ -1,0 +1,53 @@
+{
+  "generator": "ffmpeg version 7.1.6-0+deb13u1 Copyright (c) 2000-2026 the FFmpeg developers",
+  "source": "locally generated testsrc animation (B horizontal flip), silent, no external media",
+  "codec": "VP9",
+  "width": 1280,
+  "height": 720,
+  "fps": 30,
+  "duration_seconds": 15,
+  "streams": {
+    "a": {
+      "file": "video-proof-a.webm",
+      "bytes": 855302,
+      "sha256": "d4d3c481ca01f5a89513c06f8e9b360a5aaae263e2ec8f388ebd190a28e698f7",
+      "ffprobe": {
+        "programs": [],
+        "stream_groups": [],
+        "streams": [
+          {
+            "codec_name": "vp9",
+            "codec_type": "video",
+            "width": 1280,
+            "height": 720,
+            "r_frame_rate": "30/1"
+          }
+        ],
+        "format": {
+          "duration": "15.000000"
+        }
+      }
+    },
+    "b": {
+      "file": "video-proof-b.webm",
+      "bytes": 862621,
+      "sha256": "d252110402e89e9fe0fce3538b24eee5fc3707eafbfdbd93d5325204334f721d",
+      "ffprobe": {
+        "programs": [],
+        "stream_groups": [],
+        "streams": [
+          {
+            "codec_name": "vp9",
+            "codec_type": "video",
+            "width": 1280,
+            "height": 720,
+            "r_frame_rate": "30/1"
+          }
+        ],
+        "format": {
+          "duration": "15.000000"
+        }
+      }
+    }
+  }
+}

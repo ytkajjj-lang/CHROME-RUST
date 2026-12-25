@@ -200,16 +200,12 @@ impl App {
                 generation,
                 url,
             } if self.valid(id, generation) => {
-                if is_allowed_navigation_url(&url) {
-                    if let Some(t) = self.model.tab_mut(id)
-                        && t.url != url
-                    {
-                        t.url = url;
-                        self.dirty = true;
-                    }
-                    if id == self.current_id() {
-                        self.update_active_chrome(false);
-                    }
+                if self.model.apply_source(id, &url) {
+                    self.dirty = true;
+                    self.refresh_tabs();
+                }
+                if id == self.current_id() {
+                    self.update_active_chrome(false);
                 }
             }
             BrowserEvent::Title {
@@ -218,6 +214,7 @@ impl App {
                 title,
             } if self.valid(id, generation) => {
                 if let Some(t) = self.model.tab_mut(id)
+                    && t.transient_address.is_none()
                     && t.title != title
                 {
                     t.title = title;
@@ -299,9 +296,14 @@ impl App {
                 id,
                 generation,
                 url,
+                background,
             } if self.valid(id, generation) => {
                 if !self.life.is_shutting_down() && is_allowed_navigation_url(&url) {
-                    self.new_tab(&url, false);
+                    if background {
+                        self.new_background_tab(&url);
+                    } else {
+                        self.new_tab(&url, false);
+                    }
                 } else {
                     self.status("Неподдерживаемая ссылка в новом окне заблокирована.");
                 }

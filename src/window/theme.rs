@@ -88,7 +88,8 @@ impl State {
     }
     pub(super) fn render_status(&self) {
         let hovered = self.hover.get();
-        let hint = if hovered.is_null() {
+        let action_visible = !feedback::hint_allowed(self.action_until.get(), Instant::now());
+        let hint = if action_visible || hovered.is_null() {
             None
         } else if hovered == self.h(ID_EDIT) {
             Some("Введите адрес сайта или запрос · Ctrl+L".to_owned())
@@ -122,10 +123,21 @@ impl State {
             set_text(h, &text);
         }
     }
+    pub(super) fn expire_status_hint(&self) {
+        if self
+            .action_until
+            .get()
+            .is_some_and(|until| Instant::now() >= until)
+        {
+            self.action_until.set(None);
+            self.render_status();
+        }
+    }
     pub(super) fn hover_control(&self, hwnd: Handle) {
         if hwnd == self.h(ID_STATUS)
             || hwnd == self.h(ID_PANEL_HEADER)
             || hwnd == self.h(ID_HISTORY_INFO)
+            || hwnd == self.h(ID_BOOKMARK_PAGE_INFO)
         {
             return;
         }

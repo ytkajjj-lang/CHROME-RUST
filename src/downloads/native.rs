@@ -1,6 +1,10 @@
 //! Native CEF handler and app-facing download manager; browser transfers the bytes.
 use super::{
-    model::{Action, CleanupRetry, MaintenanceGate, Pending, Speed, State, evict_excess},
+    boundary::{completed_owned_folder, potentially_executable},
+    model::{
+        Action, CleanupRetry, MaintenanceGate, Pending, Speed, State, can_admit_download,
+        evict_excess,
+    },
     paths::{clean_empty_reservation, reserve, safe_filename},
     registry::LocalRegistry,
 };
@@ -49,6 +53,9 @@ impl Item {
                 ));
             }
         }
+        if potentially_executable(OsStr::new(&self.label)) {
+            detail.push_str(" · потенциально исполняемый файл/ярлык: браузер не запускает");
+        }
         let ready = self.actual.is_some() && self.callback.is_some();
         let can_resume = ready
             && self.pending.is_none()
@@ -66,15 +73,18 @@ impl Item {
             id: self.id,
             label: self.label.clone(),
             detail,
-            path: if self.state == State::Complete {
-                self.actual.as_ref()
-            } else if self.active() {
-                self.actual.as_ref().or(self.selected.as_ref())
+            // The existing UI uses this field only to enable the Folder action.
+            // Never hand the UI a potentially executable file. Full filesystem
+            // validation runs at the explicit click rather than every panel tick.
+            path: if self.state == State::Complete && self.selected == self.actual {
+                self.selected
+                    .as_deref()
+                    .and_then(std::path::Path::parent)
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default()
             } else {
-                None
-            }
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_default(),
+                String::new()
+            },
             active: self.active(),
             can_pause: ready && self.pending.is_none() && self.state == State::Running,
             can_resume,
@@ -104,6 +114,7 @@ struct Inner {
     directory: Option<PathBuf>,
     items: Vec<Item>,
     gate: MaintenanceGate,
+    notice: Option<&'static str>,
 }
 
 thread_local! {
@@ -128,6 +139,7 @@ impl DownloadManager {
             directory,
             items: Vec::new(),
             gate: MaintenanceGate::default(),
+            notice: None,
         }));
         let key = MANAGERS.with(|registry| registry.borrow_mut().register(&state));
         Self(state, key)
@@ -220,7 +232,47 @@ impl DownloadManager {
             .iter()
             .any(|i| i.tab == tab && i.active())
     }
+    /// Bound concurrent renderer-initiated writes. Paused and pending resume
+    /// transfers still reserve capacity; completed rows never count.
+    fn can_accept(&self, tab: u64) -> bool {
+        let mut inner = self.0.borrow_mut();
+        let mut total = 0;
+        let mut per_tab = 0;
+        for item in &inner.items {
+            if item.active() {
+                total += 1;
+                if item.tab == tab {
+                    per_tab += 1;
+                }
+            }
+        }
+        let allowed = can_admit_download(total, per_tab);
+        if !allowed {
+            inner.notice = Some(
+                "Лимит активных загрузок: 8 всего и 4 на вкладку. Повторите после завершения.",
+            );
+        }
+        allowed
+    }
+    pub fn take_notice(&self) -> Option<&'static str> {
+        self.0.borrow_mut().notice.take()
+    }
+
     fn request(&self, id: u64, action: Action) -> Result<(), String> {
+        if action == Action::Resume {
+            let needs_slot = self
+                .0
+                .borrow()
+                .items
+                .iter()
+                .find(|item| item.id == id && !item.active())
+                .map(|item| item.tab);
+            if let Some(tab) = needs_slot
+                && !self.can_accept(tab)
+            {
+                return Err("Лимит активных загрузок. Завершите другую загрузку.".into());
+            }
+        }
         let callback = {
             let mut inner = self.0.borrow_mut();
             let Some(item) = inner.items.iter_mut().find(|i| i.id == id) else {
@@ -305,13 +357,34 @@ impl DownloadManager {
         };
         drop(callbacks);
     }
-    pub fn path(&self, id: u64) -> Option<PathBuf> {
-        self.0
-            .borrow()
-            .items
-            .iter()
-            .find(|i| i.id == id && i.state == State::Complete)
-            .and_then(|i| i.actual.clone())
+    /// Only the explicit Folder command uses this method. It never returns a
+    /// downloaded file, invokes a shell, or authorizes executing that file.
+    pub fn completed_folder(&self, id: u64) -> Result<PathBuf, String> {
+        let (root, selected, actual) = {
+            let inner = self.0.borrow();
+            let item = inner
+                .items
+                .iter()
+                .find(|i| i.id == id && i.state == State::Complete)
+                .ok_or_else(|| "Загрузка не найдена или ещё не завершена.".to_owned())?;
+            let root = inner
+                .directory
+                .clone()
+                .ok_or_else(|| "Папка загрузок недоступна.".to_owned())?;
+            let selected = item
+                .selected
+                .clone()
+                .ok_or_else(|| "Исходный путь загрузки неизвестен.".to_owned())?;
+            let actual = item
+                .actual
+                .clone()
+                .ok_or_else(|| "Завершённый файл недоступен.".to_owned())?;
+            (root, selected, actual)
+        };
+        completed_owned_folder(&root, id, &selected, &actual).map_err(|_| {
+            "Папка загрузки не подтверждена: файл отсутствует, путь изменён или небезопасен."
+                .to_owned()
+        })
     }
 }
 

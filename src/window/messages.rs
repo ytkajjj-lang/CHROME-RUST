@@ -33,7 +33,7 @@ pub(super) unsafe extern "system" fn container_proc(
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 // When no engine widget owns focus yet, chrome shortcuts still work.
                 if let Some(state) = get_state(GetParent(hwnd))
-                    && state.shortcut(w)
+                    && state.shortcut(w, l)
                 {
                     return 0;
                 }
@@ -78,7 +78,7 @@ pub(super) unsafe extern "system" fn child_proc(
             return 0;
         }
         if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
-            if state.shortcut(w) {
+            if state.shortcut(w, l) {
                 return 0;
             }
             if (w == 0x21 || w == 0x22)
@@ -88,13 +88,15 @@ pub(super) unsafe extern "system" fn child_proc(
                 state.panel_page(w == 0x22);
                 return 0;
             }
-            if w == 9 && GetKeyState(0x11) >= 0 {
+            if w == 9 && GetKeyState(0x11) >= 0 && GetKeyState(0x12) >= 0 {
                 state.move_focus(GetKeyState(0x10) < 0);
                 return 0;
             }
             if is_edit && w == 13 {
-                state.address_dirty.set(false);
-                state.emit(Command::Navigate(get_text(hwnd)));
+                if l & (1 << 30) == 0 {
+                    state.address_dirty.set(false);
+                    state.emit(Command::Navigate(get_text(hwnd)));
+                }
                 return 0;
             }
             let button = !is_edit
@@ -110,7 +112,7 @@ pub(super) unsafe extern "system" fn child_proc(
                 }
                 return 0;
             }
-            if is_edit && w == 0x41 && GetKeyState(0x11) < 0 {
+            if is_edit && w == 0x41 && state.modifiers() == (true, false, false) {
                 SendMessageW(hwnd, EM_SETSEL, 0, -1);
                 return 0;
             }
@@ -119,12 +121,8 @@ pub(super) unsafe extern "system" fn child_proc(
             && (w == 9
                 || w == 13
                 || (is_edit
-                    && (w == 1
-                        || (GetKeyState(0x11) < 0
-                            && (matches!(w, 2 | 4 | 10 | 12 | 18 | 20 | 23)
-                                || (w == 8 && GetKeyState(0x48) < 0)
-                                || (w == 7 && GetKeyState(0x10) < 0 && GetKeyState(0x47) < 0)
-                                || (w == 0x2c && GetKeyState(0xbc) < 0))))))
+                    && ((w == 1 && state.modifiers() == (true, false, false))
+                        || state.shortcut_char(w))))
         {
             return 0;
         }
@@ -218,11 +216,12 @@ pub(super) unsafe extern "system" fn window_proc(
                 0
             }
             0x113 => {
+                state.expire_status_hint();
                 state.emit(Command::Tick);
                 0
             } // WM_TIMER
-            WM_KEYDOWN | WM_SYSKEYDOWN if state.shortcut(w) => 0,
-            WM_KEYDOWN if w == 9 => {
+            WM_KEYDOWN | WM_SYSKEYDOWN if state.shortcut(w, l) => 0,
+            WM_KEYDOWN if w == 9 && GetKeyState(0x11) >= 0 && GetKeyState(0x12) >= 0 => {
                 state.move_focus(GetKeyState(0x10) < 0);
                 0
             }
@@ -249,6 +248,11 @@ pub(super) unsafe extern "system" fn window_proc(
                 let code = (w >> 16) & 0xffff;
                 if id == ID_EDIT && code == EN_CHANGE && !state.setting_address.get() {
                     state.address_dirty.set(true);
+                } else if (id == ID_BOOKMARK_PAGE_PREV || id == ID_BOOKMARK_PAGE_NEXT)
+                    && code == 0
+                    && state.panel.get() == Panel::Bookmarks
+                {
+                    state.change_bookmark_page(id == ID_BOOKMARK_PAGE_NEXT);
                 } else if (id == ID_PANEL_UP || id == ID_PANEL_DOWN) && code == 0 {
                     state.scroll_panel(id == ID_PANEL_DOWN);
                 } else if id == ID_PANEL_CLOSE && code == 0 {

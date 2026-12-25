@@ -148,6 +148,22 @@ impl Window {
             s.render_status();
         }
     }
+    pub fn set_bookmarked(&self, bookmarked: bool) {
+        let s = &self.state;
+        let h = s.h(ID_MARK);
+        let label = if bookmarked {
+            "Убрать закладку (Ctrl+D)"
+        } else {
+            "Добавить закладку (Ctrl+D)"
+        };
+        if get_text(h) != label {
+            set_text(h, label);
+        }
+        s.select_control(h, bookmarked);
+        if s.hover.get() == h {
+            s.render_status();
+        }
+    }
     pub fn set_nav(&self, back: bool, forward: bool) {
         unsafe {
             EnableWindow(self.state.h(ID_BACK), i32::from(back));
@@ -181,6 +197,9 @@ impl Window {
     }
     pub fn set_status(&self, value: &str) {
         self.state.status_base.replace(value.to_owned());
+        self.state
+            .action_until
+            .set(Some(Instant::now() + feedback::ACTION_HOLD));
         self.state.render_status();
     }
 }

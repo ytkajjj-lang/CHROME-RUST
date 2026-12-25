@@ -5,10 +5,18 @@ from urllib.parse import urlencode
 from urllib.request import urlopen, Request
 from urllib.error import HTTPError
 
-from video_fixture import MARKUP, VideoServer, parse_event
+from video_fixture import MARKUP, PINNED, VideoServer, load_video_fixtures, parse_event
 
 
 class VideoFixtureTests(unittest.TestCase):
+    def test_exact_pinned_original_streams_exist(self):
+        import hashlib
+        videos = load_video_fixtures()
+        for stream, data in videos.items():
+            self.assertEqual((len(data), hashlib.sha256(data).hexdigest()), PINNED[stream])
+            self.assertTrue(data.startswith(b"\x1a\x45\xdf\xa3"))
+        self.assertNotEqual(videos["a"], videos["b"])
+
     def test_strict_event_schema(self):
         params = dict(page="a"*32, seq="1", kind="frame", seconds="2.500", media="2.466",
                       width="1280", height="720", presented="74", total="74", dropped="0",

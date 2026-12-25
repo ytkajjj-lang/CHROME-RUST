@@ -2,36 +2,45 @@
 use super::*;
 
 impl State {
-    pub(super) fn shortcut(&self, key: usize) -> bool {
-        let (ctrl, shift, alt) = unsafe {
+    pub(super) fn modifiers(&self) -> (bool, bool, bool) {
+        unsafe {
             (
                 GetKeyState(0x11) < 0,
                 GetKeyState(0x10) < 0,
                 GetKeyState(0x12) < 0,
             )
+        }
+    }
+    pub(super) fn shortcut(&self, key: usize, lparam: isize) -> bool {
+        let (ctrl, shift, alt) = self.modifiers();
+        let Some(command) = shortcuts::dispatch(key, ctrl, shift, alt, self.full.get(), lparam)
+        else {
+            return false;
         };
-        let cmd = match (key, ctrl, shift, alt) {
-            (0x54, true, true, false) => Command::ReopenTab,
-            (0x54, true, false, false) => Command::NewTab,
-            (0x57, true, _, false) => Command::CloseActive,
-            (0x4c, true, _, false) | (0x75, false, _, false) => Command::FocusAddress,
-            (0x09, true, true, false) => Command::PreviousTab,
-            (0x09, true, false, false) => Command::NextTab,
-            (0x52, true, _, false) | (0x74, false, _, false) => Command::Reload,
-            (0x25, false, _, true) => Command::Back,
-            (0x27, false, _, true) => Command::Forward,
-            (0x4a, true, _, false) => Command::ToggleDownloads,
-            (0x48, true, _, false) => Command::ToggleHistory,
-            (0x47, true, true, false) => Command::ShowGpuStatus,
-            (0xbc, true, false, false) => Command::ToggleSettings,
-            (0x44, true, _, false) => Command::ToggleBookmark,
-            (0x42, true, _, false) => Command::ToggleBookmarks,
-            (0x7a, false, _, false) => Command::ToggleFullscreen,
-            (0x1b, false, _, false) if self.full.get() => Command::ExitFullscreen,
+        if let Some(command) = command {
+            self.emit(command);
+        }
+        true
+    }
+    pub(super) fn shortcut_char(&self, ch: usize) -> bool {
+        let (ctrl, shift, alt) = self.modifiers();
+        if !ctrl || alt {
+            return false;
+        }
+        let key = match ch {
+            2 => 0x42,
+            4 => 0x44,
+            7 => 0x47,
+            8 if unsafe { GetKeyState(0x48) < 0 } => 0x48,
+            10 => 0x4a,
+            12 => 0x4c,
+            18 => 0x52,
+            20 => 0x54,
+            23 => 0x57,
+            0x2c if unsafe { GetKeyState(0xbc) < 0 } => 0xbc,
             _ => return false,
         };
-        self.emit(cmd);
-        true
+        shortcuts::command(key, ctrl, shift, alt, self.full.get()).is_some()
     }
     pub(super) fn scroll_panel(&self, down: bool) {
         self.scroll_panel_rows(down, 1);
@@ -85,6 +94,9 @@ impl State {
             ID_HISTORY_RECORD,
             ID_HISTORY_CLEAR,
             ID_HISTORY_INFO,
+            ID_BOOKMARK_PAGE_PREV,
+            ID_BOOKMARK_PAGE_NEXT,
+            ID_BOOKMARK_PAGE_INFO,
         ]
         .into_iter()
         .any(|id| self.h(id) == hwnd)
@@ -115,9 +127,7 @@ impl State {
         let view = self.viewport();
         let scroll = layout::panel_scroll(
             &heights,
-            view.bottom
-                - view.top
-                - layout::panel_list_top(self.dpi.get(), self.panel.get() == Panel::History),
+            view.bottom - view.top - self.panel_rows_top(),
             self.panel_offset.get(),
         );
         self.scroll_panel_rows(down, (scroll.end - scroll.start).max(1));
@@ -155,6 +165,8 @@ impl State {
                 ID_PANEL_CLOSE,
                 ID_HISTORY_RECORD,
                 ID_HISTORY_CLEAR,
+                ID_BOOKMARK_PAGE_PREV,
+                ID_BOOKMARK_PAGE_NEXT,
                 ID_SETTINGS_CHECK,
                 ID_SETTINGS_AUTO,
                 ID_SETTINGS_RELEASE,
@@ -170,17 +182,14 @@ impl State {
                 .flat_map(|r| r.controls.iter().copied()),
         );
         order.retain(|&h| focusable(h));
-        if order.is_empty() {
-            return;
-        }
-        let index = match order.iter().position(|&h| h == current) {
-            Some(i) if reverse => (i + order.len() - 1) % order.len(),
-            Some(i) => (i + 1) % order.len(),
-            None if reverse => order.len() - 1,
-            None => 0,
-        };
-        unsafe {
-            SetFocus(order[index]);
+        let current_index = order.iter().position(|&h| h == current);
+        let index = shortcuts::focus_step(order.len(), current_index, reverse);
+        if let Some(i) = index {
+            unsafe {
+                SetFocus(order[i]);
+            }
+        } else {
+            self.emit(Command::FocusContent);
         }
     }
 }
@@ -192,4 +201,32 @@ fn focusable(h: Handle) -> bool {
                 && (GetWindowLongPtrW(h, GWL_STYLE) as u32 & (WS_VISIBLE | WS_TABSTOP))
                     == (WS_VISIBLE | WS_TABSTOP)
         }
+}
+
+impl Window {
+    pub fn focus_panel(&self) {
+        let s = &self.state;
+        if s.full.get() || s.panel.get() == Panel::None {
+            return;
+        }
+        let candidates: Vec<_> = match s.panel.get() {
+            Panel::Settings => s.settings_handles(),
+            Panel::History => vec![s.h(ID_HISTORY_RECORD), s.h(ID_HISTORY_CLEAR)],
+            _ => s
+                .panel_rows
+                .borrow()
+                .iter()
+                .flat_map(|r| r.controls.iter().copied())
+                .collect(),
+        };
+        let target = candidates
+            .into_iter()
+            .find(|&h| focusable(h))
+            .unwrap_or_else(|| s.h(ID_PANEL_CLOSE));
+        if focusable(target) {
+            unsafe {
+                SetFocus(target);
+            }
+        }
+    }
 }

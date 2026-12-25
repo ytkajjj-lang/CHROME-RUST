@@ -1,5 +1,7 @@
 //! Native CEF downloads: portable lifecycle/path model + Windows callback adapter.
 #[cfg(any(windows, test))]
+mod boundary;
+#[cfg(any(windows, test))]
 mod model;
 #[cfg(windows)]
 mod native;

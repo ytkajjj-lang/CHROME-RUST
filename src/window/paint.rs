@@ -74,8 +74,8 @@ fn icon_for(id: usize, role: Role) -> Option<Icon> {
         ID_BOOKMARKS => Icon::Bookmarks,
         ID_DOWNLOADS => Icon::Downloads,
         ID_FULL => Icon::Fullscreen,
-        ID_TAB_PREV => Icon::Previous,
-        ID_TAB_NEXT => Icon::Next,
+        ID_TAB_PREV | ID_BOOKMARK_PAGE_PREV => Icon::Previous,
+        ID_TAB_NEXT | ID_BOOKMARK_PAGE_NEXT => Icon::Next,
         ID_PANEL_UP => Icon::Up,
         ID_PANEL_DOWN => Icon::Down,
         ID_HISTORY => Icon::History,
@@ -217,9 +217,13 @@ impl State {
         };
         let role = tab_role.unwrap_or_else(|| match id {
             ID_NEW | ID_TAB_PREV | ID_TAB_NEXT => Role::TabTool,
-            ID_PANEL_CLOSE | ID_PANEL_UP | ID_PANEL_DOWN | ID_HISTORY_RECORD | ID_HISTORY_CLEAR => {
-                Role::PanelAction
-            }
+            ID_PANEL_CLOSE
+            | ID_PANEL_UP
+            | ID_PANEL_DOWN
+            | ID_HISTORY_RECORD
+            | ID_HISTORY_CLEAR
+            | ID_BOOKMARK_PAGE_PREV
+            | ID_BOOKMARK_PAGE_NEXT => Role::PanelAction,
             ID_SETTINGS_CHECK | ID_SETTINGS_AUTO | ID_SETTINGS_RELEASE | ID_SETTINGS_GPU => {
                 Role::PanelLabel
             }

@@ -38,6 +38,13 @@ impl State {
             bottom: r.y + r.h,
         }
     }
+    pub(super) fn panel_rows_top(&self) -> i32 {
+        if self.panel.get() == Panel::Bookmarks {
+            self.scale(74)
+        } else {
+            layout::panel_list_top(self.dpi.get(), self.panel.get() == Panel::History)
+        }
+    }
     pub(super) fn relayout(&self) {
         let r = rect(self.hwnd.get());
         let s = |n| self.scale(n);
@@ -159,6 +166,32 @@ impl State {
             s(20),
             history,
         );
+        let bookmarks = panel_on && self.panel.get() == Panel::Bookmarks;
+        let page_width = s(30).min((panel_w - s(14)).max(0) / 4);
+        self.place(
+            self.h(ID_BOOKMARK_PAGE_PREV),
+            view.right + s(7),
+            view.top + s(38),
+            page_width,
+            s(30),
+            bookmarks,
+        );
+        self.place(
+            self.h(ID_BOOKMARK_PAGE_NEXT),
+            w - s(7) - page_width,
+            view.top + s(38),
+            page_width,
+            s(30),
+            bookmarks,
+        );
+        self.place(
+            self.h(ID_BOOKMARK_PAGE_INFO),
+            view.right + s(10) + page_width,
+            view.top + s(42),
+            (panel_w - s(20) - 2 * page_width).max(0),
+            s(22),
+            bookmarks,
+        );
         let settings = panel_on && self.panel.get() == Panel::Settings;
         self.place_settings(settings, view);
         if settings {
@@ -184,7 +217,7 @@ impl State {
                 }
             })
             .collect();
-        let mut y = view.top + layout::panel_list_top(self.dpi.get(), history);
+        let mut y = view.top + self.panel_rows_top();
         let scroll = layout::panel_scroll(&heights, view.bottom - y, self.panel_offset.get());
         self.panel_offset.set(scroll.start);
         unsafe {
@@ -331,6 +364,19 @@ impl State {
             "⚙",
             Some(Command::ToggleSettings),
         )?;
+        self.named_button(
+            ID_BOOKMARK_PAGE_PREV,
+            "Предыдущая страница закладок",
+            "‹",
+            None,
+        )?;
+        self.named_button(
+            ID_BOOKMARK_PAGE_NEXT,
+            "Следующая страница закладок",
+            "›",
+            None,
+        )?;
+        self.create(ID_BOOKMARK_PAGE_INFO, "STATIC", "0 закладок", 0, None)?;
         self.init_settings()?;
         self.relayout();
         Ok(())
