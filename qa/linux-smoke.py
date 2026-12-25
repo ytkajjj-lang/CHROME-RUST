@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import shutil
 import ssl
 import subprocess
 import tempfile
@@ -90,7 +91,8 @@ with tempfile.TemporaryDirectory(prefix="chrome-rust-native-") as tmp:
     # preload, user browser, personal profile or host XDG runtime state.
     env={k:os.environ[k] for k in ("DISPLAY","XAUTHORITY","PATH","LANG","LC_ALL","TZ") if k in os.environ}
     env.update(XDG_DATA_HOME=str(root/"data"),XDG_CACHE_HOME=str(root/"cache"),
-               XDG_CONFIG_HOME=str(root/"config"),XDG_RUNTIME_DIR=str(runtime),HOME=tmp)
+               XDG_CONFIG_HOME=str(root/"config"),XDG_RUNTIME_DIR=str(runtime),HOME=tmp,
+               CHROME_RUST_PREVIEW_TRACE="1")
     plain=http.server.ThreadingHTTPServer(("127.0.0.1",0),Fixture)
     https=http.server.ThreadingHTTPServer(("127.0.0.1",0),Fixture)
     subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-keyout",str(root/"key.pem"),"-out",str(root/"cert.pem"),"-days","1","-subj","/CN=localhost","-addext","subjectAltName=IP:127.0.0.1"],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -99,9 +101,13 @@ with tempfile.TemporaryDirectory(prefix="chrome-rust-native-") as tmp:
     for server in (plain,https):threading.Thread(target=server.serve_forever,daemon=True).start()
     base="http://127.0.0.1:"+str(plain.server_address[1])
     proc=None;log=None;wid=None
+    def trace_count(event):
+        try:return (a.evidence/"browser.log").read_text(errors="replace").count("preview-event "+event+"\n")
+        except FileNotFoundError:return 0
     def start():
         global proc,log,wid
         log=(a.evidence/"browser.log").open("a")
+        before=trace_count("browser-created")
         proc=subprocess.Popen([str(binary)],cwd=tmp,env=env,stdout=log,stderr=log,start_new_session=True)
         def window():
             if proc.poll() is not None: raise RuntimeError(f"browser exited early: {proc.returncode}")
@@ -110,9 +116,21 @@ with tempfile.TemporaryDirectory(prefix="chrome-rust-native-") as tmp:
             return ids[-1] if ids else None
         wid=wait(window,"no native preview window")
         capture("xdotool","windowfocus","--sync",wid)
+        wait(lambda:trace_count("browser-created")>before,"native window mapped but first BrowserView never completed creation")
     def key(seq):capture("xdotool","key","--clearmodifiers",seq)
+    def edit_address(url):
+        before=trace_count("address-ready")
+        key("ctrl+l")
+        wait(lambda:trace_count("address-ready")>before,"Ctrl+L did not focus the native address field",8)
+        # XTEST requests are asynchronous: wait for actual address focus,
+        # type at normal human speed, then allow the final X keyup to drain.
+        capture("xdotool","type","--clearmodifiers","--delay","15",url)
+        time.sleep(.15)
     def navigate(url):
-        key("ctrl+l");capture("xdotool","type","--clearmodifiers","--delay","2",url);key("Return")
+        edit_address(url)
+        before=trace_count("address-submit")
+        key("Return")
+        wait(lambda:trace_count("address-submit")>before,"Return did not reach native address submission",8)
     def title(expected):return expected in capture("xdotool","getwindowname",wid)
     def seen(page):return requests[f"/rendered/{page}/{token}"]
     def quit(combo="ctrl+q"):
@@ -123,9 +141,15 @@ with tempfile.TemporaryDirectory(prefix="chrome-rust-native-") as tmp:
         log.close();proc=log=None
     try:
         start(); wait(lambda:title("1/1"),"home tab missing")
-        navigate(base+"/redirect");wait(lambda:seen("one") and title("Fixture one"),"redirect or renderer JS failed")
+        result["passed"].append("visible own window + first BrowserView created")
+        navigate(base+"/redirect")
+        wait(lambda:requests["/redirect"]>0,"submitted address never reached loopback HTTP")
+        wait(lambda:requests["/one"]>0,"loopback redirect was not followed")
+        wait(lambda:seen("one"),"redirect arrived but renderer JS did not execute")
+        wait(lambda:title("Fixture one"),"renderer JS ran but title did not commit to native window")
+        result["passed"].append("HTTP redirect + rendered JS + native title")
         result["sandbox"]=wait(lambda:sandbox_status(proc.pid),"renderer did not positively demonstrate additional sandbox filters")
-        result["passed"] += ["visible own window","HTTP redirect + rendered JS","sandbox evidence from own renderer"]
+        result["passed"].append("sandbox evidence from own renderer")
         key("ctrl+t");wait(lambda:title("2/2"),"new second tab missing")
         navigate(base+"/two");wait(lambda:seen("two") and title("Fixture two"),"second renderer page missing")
         key("ctrl+shift+Tab");wait(lambda:title("1/2") and title("Fixture one"),"first tab not retained")
@@ -165,7 +189,7 @@ with tempfile.TemporaryDirectory(prefix="chrome-rust-native-") as tmp:
         # to close. An unsubmitted address and Return must not navigate/accept.
         one_before,guard_before=seen("one"),seen("guard")
         probe_before=requests["/blocked-submit"]
-        key("ctrl+l");capture("xdotool","type","--clearmodifiers","--delay","2",base+"/blocked-submit")
+        edit_address(base+"/blocked-submit")
         key("ctrl+q");wait(lambda:title("Подтвердите выход"),"quit skipped the foreground beforeunload guard")
         key("Return");key("ctrl+t");key("ctrl+Tab")
         time.sleep(.5)
@@ -218,7 +242,42 @@ with tempfile.TemporaryDirectory(prefix="chrome-rust-native-") as tmp:
         assert "OPAQUE_"+token not in session
         assert json.loads(session)["tabs"][-1]["url"]=="about:blank"
         result["passed"].append("temporary blob document title not disclosed or saved")
+    except BaseException as exc:
+        # Everything below is limited to this test's own Xvfb window, temporary
+        # XDG profile, loopback fixture and child processes. No full argv dumps,
+        # secrets, user profile or unrelated display capture.
+        failure={"kind":type(exc).__name__,"message":str(exc)}
+        if wid is not None:
+            try:
+                failure["window_title"]=capture("xdotool","getwindowname",wid,check=False)[:200]
+                failure["geometry"]=capture("xdotool","getwindowgeometry",wid,check=False)
+                failure["focus_window"]=capture("xdotool","getwindowfocus",check=False)
+                if shutil.which("import"):
+                    subprocess.run(["import","-window",wid,str(a.evidence/"failed-window.png")],
+                                   check=False,timeout=8,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            except (OSError,subprocess.SubprocessError):pass
+        if proc is not None:
+            failure["exit_code_before_cleanup"]=proc.poll()
+            child_states=[]
+            for pid in children(proc.pid):
+                try:
+                    argv=Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+                    role=next((x.decode(errors="replace") for x in argv if x.startswith(b"--type=")),"child")
+                    info=fields(pid)
+                    child_states.append({"role":role,**{k:info.get(k,"").strip() for k in ("State","Seccomp","Seccomp_filters","NoNewPrivs")}})
+                except (OSError,ProcessLookupError):pass
+            failure["child_states"]=child_states
+        try:
+            session=json.loads((root/"data/chrome-rust-preview/session.json").read_text())
+            failure["saved_session"]={"active":session.get("active"),"tabs":[
+                {"url":t["url"] if t["url"].startswith(base+"/") or t["url"]=="about:blank" else "(other URL)",
+                 "has_title":bool(t.get("title"))} for t in session["tabs"]]}
+        except (OSError,KeyError,ValueError):pass
+        result["failure"]=failure
+        raise
     finally:
+        with received:
+            result["loopback_requests"]={k.replace(token,"{fixture-token}"):v for k,v in requests.items()}
         if proc is not None and proc.poll() is None:
             os.killpg(proc.pid,signal.SIGTERM)
             try: proc.wait(timeout=3)

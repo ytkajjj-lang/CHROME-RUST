@@ -159,6 +159,8 @@ mod linux {
         live: HashSet<i32>,
         browser_ids: HashMap<u64, i32>,
         homes: HashMap<u64, nav::home::HomeHistory>,
+        pending_addresses: HashMap<u64, String>,
+        guard_keys: bool,
         closing: bool,
         destroyed: bool,
     }
@@ -173,6 +175,15 @@ mod linux {
     }
     fn cf(s: &str) -> CefString {
         CefString::from(s)
+    }
+    // Opt-in diagnostics contain event names only: never address text, URLs,
+    // titles, page content, request headers, cookies or profile paths.
+    fn event_trace(event: &'static str) {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *ENABLED.get_or_init(|| std::env::var("CHROME_RUST_PREVIEW_TRACE").as_deref() == Ok("1"))
+        {
+            eprintln!("preview-event {event}");
+        }
     }
     fn snapshot_save() {
         ui(|s| s.writer.submit(&s.model));
@@ -341,46 +352,74 @@ mod linux {
             .browser()
     }
     fn chrome_labels() {
-        let Some((w, field, tabs, idx, count, url, title, groups, prompt, quitting, busy)) =
-            ui(|s| {
-                let id = s.model.active_id();
-                let idx = s.model.tabs.iter().position(|t| t.id == id).unwrap_or(0);
-                let start = idx
-                    .saturating_sub(2)
-                    .min(s.model.tabs.len().saturating_sub(5));
-                let groups = s
-                    .model
-                    .tabs
-                    .iter()
-                    .skip(start)
-                    .take(5)
-                    .map(|t| (t.id, t.id == id, t.title.clone()))
-                    .collect::<Vec<_>>();
-                let t = s.model.active();
-                (
-                    s.window.clone(),
-                    s.field.clone(),
-                    s.tabs.clone(),
-                    idx,
-                    s.model.tabs.len(),
-                    t.transient_address.unwrap_or(&t.url).to_string(),
-                    t.title.clone(),
-                    groups,
-                    s.prompt.as_ref().map(|p| {
-                        s.model
-                            .tab(p.tab)
-                            .map(|t| t.title.chars().take(42).collect::<String>())
-                            .filter(|t| !t.is_empty())
-                            .unwrap_or_else(|| format!("#{}", p.tab))
-                    }),
-                    s.closing,
-                    s.close_busy(),
-                )
-            })
+        let Some((
+            w,
+            field,
+            tabs,
+            idx,
+            count,
+            url,
+            title,
+            groups,
+            prompt,
+            quitting,
+            busy,
+            guard_change,
+        )) = ui(|s| {
+            let id = s.model.active_id();
+            let idx = s.model.tabs.iter().position(|t| t.id == id).unwrap_or(0);
+            let start = idx
+                .saturating_sub(2)
+                .min(s.model.tabs.len().saturating_sub(5));
+            let groups = s
+                .model
+                .tabs
+                .iter()
+                .skip(start)
+                .take(5)
+                .map(|t| (t.id, t.id == id, t.title.clone()))
+                .collect::<Vec<_>>();
+            let t = s.model.active();
+            let busy = s.close_busy();
+            let guard_change = (busy != s.guard_keys).then_some(busy);
+            s.guard_keys = busy;
+            (
+                s.window.clone(),
+                s.field.clone(),
+                s.tabs.clone(),
+                idx,
+                s.model.tabs.len(),
+                t.transient_address.unwrap_or(&t.url).to_string(),
+                t.title.clone(),
+                groups,
+                s.prompt.as_ref().map(|p| {
+                    s.model
+                        .tab(p.tab)
+                        .map(|t| t.title.chars().take(42).collect::<String>())
+                        .filter(|t| !t.is_empty())
+                        .unwrap_or_else(|| format!("#{}", p.tab))
+                }),
+                s.closing,
+                busy,
+                guard_change,
+            )
+        })
         else {
             return;
         };
         if let Some(w) = w {
+            if let Some(enabled) = guard_change {
+                // Return/Esc/Ctrl+Enter are dialogue accelerators, not
+                // permanent browser shortcuts. Do not steal normal Enter
+                // from the native address field or an ordinary page.
+                for (id, key, ctrl) in [(STAY, 27, 0), (LEAVE, 13, 1), (GUARDED_ENTER, 13, 0)] {
+                    if enabled {
+                        w.set_accelerator(id, key, 0, ctrl, 0, 1);
+                    } else {
+                        w.remove_accelerator(id);
+                    }
+                }
+            }
             w.set_title(Some(&cf(&format!(
                 "{NAME} · {}/{} · {}",
                 idx + 1,
@@ -553,6 +592,11 @@ mod linux {
                 if let Some(t) = ui(|s| s.field.clone()).flatten() {
                     t.request_focus();
                     t.select_all(0);
+                    if t.has_focus() != 0 {
+                        event_trace("address-ready");
+                    } else {
+                        event_trace("address-focus-requested");
+                    }
                 }
             }
             EXIT => {
@@ -564,6 +608,7 @@ mod linux {
         }
     }
     fn submit(raw: &str) {
+        event_trace("address-submit");
         if ui(|s| s.close_busy()).unwrap_or(true) {
             return;
         }
@@ -573,23 +618,99 @@ mod linux {
             {
                 InputAction::Navigate(u) | InputAction::Search { url: u, .. } => u,
                 InputAction::Reject { message } => {
+                    event_trace("address-rejected");
                     if let Some(window) = ui(|s| s.window.clone()).flatten() {
                         window
                             .set_title(Some(&cf(&format!("{NAME} · Адрес не открыт: {message}"))));
                     }
                     return;
                 }
-                InputAction::Ignore => return,
+                InputAction::Ignore => {
+                    event_trace("address-empty");
+                    return;
+                }
             };
-        if let Some(id) = ui(|s| s.model.active_id())
-            && let Some(b) = active_page()
-            && let Some(f) = b.main_frame()
+        event_trace("address-accepted");
+        let Some(id) = ui(|s| s.model.active_id()) else {
+            return;
+        };
+        if let Some(b) = active_page()
+            && load_address(id, &b, &target)
         {
-            f.load_url(Some(&cf(&themed_url(id, &target))));
-            if let Some(host) = b.host() {
-                host.set_focus(1);
+            ui(|s| {
+                s.pending_addresses.remove(&id);
+            });
+            return;
+        }
+        // A Views browser can legitimately be null before the native child
+        // is created. Keep only the latest validated input for this model
+        // tab; never send it to whichever tab happens to be active later.
+        if ui(|s| s.pages.contains_key(&id) && !s.browser_ids.contains_key(&id)) == Some(true) {
+            ui(|s| {
+                s.pending_addresses.insert(id, target);
+            });
+            event_trace("address-deferred");
+        } else {
+            event_trace("address-view-unavailable");
+        }
+    }
+    fn load_address(id: u64, b: &Browser, target: &str) -> bool {
+        let Some(active) = ui(|s| {
+            (!s.close_busy() && s.browser_ids.get(&id) == Some(&b.identifier()))
+                .then(|| s.model.active_id() == id)
+        })
+        .flatten() else {
+            return false;
+        };
+        let Some(frame) = b.main_frame() else {
+            return false;
+        };
+        frame.load_url(Some(&cf(&themed_url(id, target))));
+        event_trace("address-load");
+        if active && let Some(host) = b.host() {
+            host.set_focus(1);
+        }
+        true
+    }
+    wrap_task! {
+        struct SubmitReady {
+            id: u64,
+            browser: i32,
+        }
+        impl Task {
+            fn execute(&self) {
+                let target = ui(|s| {
+                    let target = s.pending_addresses.remove(&self.id);
+                    if s.close_busy() || s.browser_ids.get(&self.id)!=Some(&self.browser) {
+                        return None;
+                    }
+                    Some((s.pages.get(&self.id)?.clone(), target?))
+                }).flatten();
+                if let Some((view, target)) = target && let Some(b) = view.browser() {
+                    load_address(self.id,&b,&target);
+                }
             }
         }
+    }
+    fn address_key(f: &Textfield, key: i32, modifiers: u32, kind: KeyEventType) -> i32 {
+        if !matches!(kind, KeyEventType::RAWKEYDOWN | KeyEventType::KEYDOWN) {
+            return 0;
+        }
+        if ui(|s| s.close_busy()).unwrap_or(true) {
+            if key == 27 {
+                action(STAY);
+            } else if key == 13
+                && modifiers & (sys::cef_event_flags_t::CEF_EVENTFLAG_CONTROL_DOWN.0 as u32) != 0
+            {
+                action(LEAVE);
+            }
+            return 1;
+        }
+        if key == 13 {
+            submit(&CefString::from(&f.text()).to_string());
+            return 1;
+        }
+        0
     }
     wrap_textfield_delegate! {
 
@@ -601,38 +722,43 @@ mod linux {
                     height: 34,
                 }
             }
+            fn on_focus(&self, _view: Option<&mut View>) {
+                event_trace("address-ready");
+            }
         }
         impl TextfieldDelegate {
             fn on_keyboard_event(&self, f: Option<&mut Textfield>, e: Option<&KeyboardInputEvent>) -> i32 {
-                if let (Some(f), Some(e)) = (f, e)
-                    && matches!(e.type_, KeyEventType::RAWKEYDOWN | KeyEventType::KEYDOWN)
-                {
-                    if ui(|s| s.close_busy()).unwrap_or(true) {
-                        if e.windows_key_code == 27 {
-                            action(STAY);
-                        } else if e.windows_key_code == 13
-                            && e.modifiers & (sys::cef_event_flags_t::CEF_EVENTFLAG_CONTROL_DOWN.0 as u32) != 0
-                        {
-                            action(LEAVE);
-                        }
-                        return 1;
-                    }
-                    if e.windows_key_code == 13 {
-                        submit(&CefString::from(&f.text()).to_string());
-                        return 1;
-                    }
-                }
-                0
+                if let (Some(f), Some(e)) = (f, e) {
+                    address_key(f, e.windows_key_code, e.modifiers, e.type_)
+                } else { 0 }
+            }
+            // CEF 158 exposes a new keyboard snapshot first, then legacy key
+            // events when it was not handled. Keep that documented fallback.
+            fn on_key_event(&self, f: Option<&mut Textfield>, e: Option<&KeyEvent>) -> i32 {
+                if let (Some(f), Some(e)) = (f, e) {
+                    address_key(f, e.windows_key_code, e.modifiers, e.type_)
+                } else { 0 }
             }
         }
     }
     wrap_browser_view_delegate! {
 
-        struct PageView {}
+        struct PageView { id: u64 }
         impl ViewDelegate {}
         impl BrowserViewDelegate {
             fn browser_runtime_style(&self) -> RuntimeStyle {
                 RuntimeStyle::ALLOY
+            }
+            fn on_browser_created(&self, _view: Option<&mut BrowserView>, b: Option<&mut Browser>) {
+                let Some(b) = b else { return };
+                event_trace("browser-created");
+                if ui(|s| s.pending_addresses.contains_key(&self.id)) == Some(true) {
+                    // Let CEF finish the native view and its initial load
+                    // before replacing it with the user's pending address.
+                    if post_task(ThreadId::UI, Some(&mut SubmitReady::new(self.id,b.identifier()))) == 0 {
+                        ui(|s| { s.pending_addresses.remove(&self.id); });
+                    }
+                }
             }
         }
     }
@@ -661,7 +787,7 @@ mod linux {
                 Some(&BrowserSettings::default()),
                 None,
                 None,
-                Some(&mut PageView::new()),
+                Some(&mut PageView::new(id)),
             )?;
             b.set_prefer_accelerators(1);
             ui(|s| {
@@ -693,6 +819,7 @@ mod linux {
                 if f.is_some_and(|f| f.is_main() != 0)
                     && let (Some(browser),Some(raw)) = (browser,raw)
                 {
+                    event_trace("main-frame-address");
                     let u = raw.to_string();
                     let changed = ui(|s| {
                         if s.browser_ids.get(&self.id)!=Some(&browser.identifier()){return (false,false);}
@@ -710,6 +837,7 @@ mod linux {
             }
             fn on_title_change(&self, browser: Option<&mut Browser>, title: Option<&CefString>) {
                 let Some(bid)=browser.map(|b|b.identifier()) else{return};
+                event_trace("title-changed");
                 let t = title.map(CefString::to_string).unwrap_or_default();
                 ui(|s| {
                     if s.browser_ids.get(&self.id)==Some(&bid)
@@ -735,9 +863,11 @@ mod linux {
                 _unused5: i32,
                 _unused6: i32,
             ) -> i32 {
-                (!r.is_some_and(|r| {
+                let allowed = r.is_some_and(|r| {
                     nav::is_allowed_engine_navigation_url(&CefString::from(&r.url()).to_string())
-                })) as i32
+                });
+                event_trace(if allowed { "navigation-allowed" } else { "navigation-denied" });
+                (!allowed) as i32
             }
             fn resource_request_handler(
                 &self,
@@ -865,7 +995,11 @@ mod linux {
                 let bid = b.identifier();
                 let result = ui(|s| {
                     s.live.remove(&bid);
-                    if s.browser_ids.get(&self.id)==Some(&bid){s.browser_ids.remove(&self.id);s.homes.remove(&self.id);}
+                    if s.browser_ids.get(&self.id)==Some(&bid){
+                        s.browser_ids.remove(&self.id);
+                        s.homes.remove(&self.id);
+                        s.pending_addresses.remove(&self.id);
+                    }
                     let next = if !s.destroyed {
                         finish_tab_close(&mut s.close_intent, &mut s.model, s.closing, self.id, bid)
                     } else {
@@ -1093,9 +1227,6 @@ mod linux {
                     (ADDRESS, 76, 0, 1, 0),
                     (NEW, 84, 0, 1, 0),
                     (CLOSE, 87, 0, 1, 0),
-                    (STAY, 27, 0, 0, 0),
-                    (LEAVE, 13, 0, 1, 0),
-                    (GUARDED_ENTER, 13, 0, 0, 0),
                     (CYCLE, 9, 0, 1, 0),
                     (PREV_TAB, 9, 1, 1, 0),
                     (RELOAD, 82, 0, 1, 0),
@@ -1116,6 +1247,8 @@ mod linux {
                     select(id)
                 }
                 w.show();
+                w.activate();
+                event_trace("window-shown");
             }
             fn on_accelerator(&self, _unused39: Option<&mut Window>, id: i32) -> i32 {
                 if id == GUARDED_ENTER {
@@ -1268,6 +1401,8 @@ mod linux {
                 live: HashSet::new(),
                 browser_ids: HashMap::new(),
                 homes: HashMap::new(),
+                pending_addresses: HashMap::new(),
+                guard_keys: false,
                 closing: false,
                 destroyed: false,
             })
