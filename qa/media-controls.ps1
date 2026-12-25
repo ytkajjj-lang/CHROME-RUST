@@ -257,9 +257,26 @@ try {
     [ChromeRustQaWin32]::SelectTab($root,$owner,'Fixture Two')
     [ChromeRustQaWin32]::ClickStatic($root,$owner,16)
     Wait-Until 'second tab closed' { [ChromeRustQaWin32]::DynamicButtonCount($root,$owner) -eq 2 -and (Address-Is $media.page_url) }
+    # The address edit exposes a pending URL immediately. Do not close the
+    # browser until the genuine new HTTP response and renderer JS have arrived
+    # and the app's normal asynchronous session writer has saved the commit.
+    $oneBefore = @(Get-Rows | Where-Object { $_.route -eq '/one' -and $_.method -eq 'GET' -and $_.status -eq 200 -and $_.completed -eq $true }).Count
+    $readyBefore = @(Get-Rows | Where-Object { $_.route -eq '/render-ready' -and $_.method -eq 'GET' -and $_.status -eq 204 -and $_.completed -eq $true }).Count
     [ChromeRustQaWin32]::Navigate($root,$owner,($base+'/one'))
-    Wait-Until $step { Address-Is ($base+'/one') }
-    Record-Pass $step $null
+    Wait-Until 'new fixture page and renderer commit' {
+        $oneAfter = @(Get-Rows | Where-Object { $_.route -eq '/one' -and $_.method -eq 'GET' -and $_.status -eq 200 -and $_.completed -eq $true }).Count
+        $readyAfter = @(Get-Rows | Where-Object { $_.route -eq '/render-ready' -and $_.method -eq 'GET' -and $_.status -eq 204 -and $_.completed -eq $true }).Count
+        (Address-Is ($base+'/one')) -and $oneAfter -gt $oneBefore -and $readyAfter -gt $readyBefore -and [ChromeRustQaWin32]::DynamicButtonCount($root,$owner) -eq 2
+    }
+    $sessionPath = Join-Path $QaDirectory 'profile/session.json'
+    Wait-Until 'normal autosave of committed one-tab fixture' {
+        try {
+            $saved = Get-Content -LiteralPath $sessionPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+            $tabs = @($saved.tabs)
+            $tabs.Count -eq 1 -and $saved.active -eq 0 -and $tabs[0].url -eq ($base+'/one')
+        } catch { $false }
+    }
+    Record-Pass $step @{ new_http_and_renderer_callback=$true; committed_session_autosave=$true }
 
     [pscustomobject]@{ status='PASS'; steps=$steps.ToArray(); resource_snapshots=$snapshots.ToArray();
         limitation='Trusted local PCM HTMLMediaElement timeline advanced. Not hardware audio capture, YouTube, FPS, or measured resource savings. Memory samples sum only owned process private/working-set counters; shared pages can be counted more than once.' } |

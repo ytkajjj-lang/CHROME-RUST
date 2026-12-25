@@ -116,7 +116,9 @@ try {
     $session = Get-Content -LiteralPath (Join-Path $profile 'session.json') -Raw | ConvertFrom-Json
     if (!$session.tabs -or $session.active -lt 0 -or $session.active -ge $session.tabs.Count -or
         (!$Manual -and $session.tabs[$session.active].url -ne $startUrl)) {
-        throw 'Expected active loopback session did not persist.'
+        $actualUrl = if ($session.tabs -and $session.active -ge 0 -and $session.active -lt $session.tabs.Count) { [string]$session.tabs[$session.active].url } else { '' }
+        if (!$actualUrl.StartsWith([string]$manifest.base_url,[StringComparison]::Ordinal)) { $actualUrl='[nonfixture or absent]' }
+        throw "Expected active loopback session did not persist. tabs=$($session.tabs.Count), active=$($session.active), URL=$actualUrl"
     }
     Write-Host 'Isolated session persistence: PASS'
     $passed = $true
