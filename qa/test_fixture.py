@@ -95,6 +95,47 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(len(body), 262144)
         self.assertGreaterEqual(time.monotonic()-start, .19)
 
+    def test_large_fast_fixture_hash_and_request_ids(self):
+        status, _, info = self.request("/manifest.json")
+        self.assertEqual(status, 200)
+        expected = json.loads(info)["downloads"]["/large-download"]
+        status, _, body = self.request("/large-download")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(body), 16*1024*1024)
+        self.assertEqual(hashlib.sha256(body).hexdigest(), expected["sha256"])
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            rows = [r for r in self.server.records if r.get("route") == "/large-download"]
+            done = next((r for r in rows if r.get("completed")), None)
+            if done:
+                break
+            time.sleep(.02)
+        self.assertIsNotNone(done)
+        self.assertTrue(any(r.get("bytes_planned") == len(body) and r["request_id"] == done["request_id"] for r in rows))
+        self.assertGreaterEqual(done["elapsed_seconds"], 0)
+
+    def test_cancel_fixture_disconnect(self):
+        import socket
+        import struct
+        import os
+        sock = socket.socket()
+        sock.settimeout(3)
+        sock.connect(("127.0.0.1", self.server.server_port))
+        sock.sendall(b"GET /slow-download-cancel HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        received = sock.recv(65536)
+        self.assertIn(b"HTTP/1.1 200", received)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("HH" if os.name == "nt" else "ii", 1, 0))
+        sock.close()
+        deadline = time.monotonic() + 3
+        abort = None
+        while time.monotonic() < deadline:
+            abort = next((r for r in self.server.records if r.get("route") == "/slow-download-cancel" and r.get("completed") is False), None)
+            if abort:
+                break
+            time.sleep(.05)
+        self.assertIsNotNone(abort)
+        self.assertLess(abort["sent"], 16*1024*1024)
+
     def test_head(self):
         status, h, body = self.request("/slow-download", method="HEAD")
         self.assertEqual(status, 200)

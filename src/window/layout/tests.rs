@@ -1,0 +1,142 @@
+use super::*;
+fn inside(r: BoxPx, w: i32, h: i32) {
+    assert!(
+        r.x >= 0 && r.y >= 0 && r.w >= 0 && r.h >= 0 && r.x + r.w <= w && r.y + r.h <= h,
+        "{r:?} outside {w}x{h}"
+    );
+}
+fn disjoint(a: BoxPx, b: BoxPx) {
+    if a.usable() && b.usable() {
+        assert!(
+            a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y,
+            "overlap {a:?} {b:?}"
+        );
+    }
+}
+#[test]
+fn desktop_and_narrow_toolbar_never_overlaps_or_leaves_bounds() {
+    for dpi in [72, 96, 120, 144, 168, 192, 240, 288] {
+        for w in [
+            0, 1, 99, 360, 480, 610, 720, 854, 1024, 1280, 1920, 2560, 3840,
+        ] {
+            for h in [0, 1, 90, 370, 480, 720, 1080] {
+                for panel in [false, true] {
+                    let p = chrome_layout(w, h, dpi, false, panel);
+                    let mut items = p.nav.to_vec();
+                    items.push(p.address);
+                    items.extend(p.tools);
+                    items.push(p.viewport);
+                    for (i, &item) in items.iter().enumerate() {
+                        inside(item, w, h);
+                        for &other in &items[i + 1..] {
+                            disjoint(item, other);
+                        }
+                    }
+                    inside(p.status, w, h);
+                }
+            }
+        }
+    }
+}
+#[test]
+fn readable_address_in_compact_and_full_width() {
+    for dpi in [96, 120, 144, 192, 240] {
+        for dip in [420, 480, 610, 900, 1440] {
+            let w = scale(dpi, dip);
+            let h = scale(dpi, 370);
+            let p = chrome_layout(w, h, dpi, false, false);
+            assert!(
+                p.address.w >= scale(dpi, 156),
+                "dpi={dpi} dip={dip} address={:?}",
+                p.address
+            );
+            assert!(p.address.h >= scale(dpi, 24));
+            assert!(p.viewport.h >= scale(dpi, 230));
+        }
+    }
+}
+#[test]
+fn fullscreen_has_no_chrome() {
+    let p = chrome_layout(800, 600, 192, true, true);
+    assert_eq!(
+        p.viewport,
+        BoxPx {
+            x: 0,
+            y: 0,
+            w: 800,
+            h: 600
+        }
+    );
+    assert!(!p.address.usable());
+    assert!(p.nav.into_iter().chain(p.tools).all(|r| !r.usable()));
+}
+#[test]
+fn overflow_keeps_active_tab_and_new_button_reachable() {
+    for dpi in [96, 144, 192, 240] {
+        for dip in [420, 610, 1280, 1920] {
+            let w = scale(dpi, dip);
+            let h = scale(dpi, 600);
+            for count in [0, 1, 2, 7, 20, 100] {
+                for active in 0..count.max(1) {
+                    let l = tab_layout(w, h, dpi, count, active);
+                    assert!(l.new_tab.usable());
+                    inside(l.new_tab, w, h);
+                    if count > 0 {
+                        assert!(l.tab(active).is_some());
+                    }
+                    let mut boxes = vec![l.new_tab, l.previous, l.next];
+                    for i in l.start..l.start + l.count {
+                        let (a, b) = l.tab(i).unwrap();
+                        boxes.push(a);
+                        boxes.push(b);
+                    }
+                    for (i, &a) in boxes.iter().enumerate() {
+                        inside(a, w, h);
+                        for &b in &boxes[i + 1..] {
+                            disjoint(a, b);
+                        }
+                    }
+                    if l.count < count {
+                        assert!(l.previous.usable() && l.next.usable());
+                    }
+                }
+            }
+        }
+    }
+}
+#[test]
+fn panel_keyboard_and_wheel_offsets_clamp_to_last_full_page() {
+    let rows = [30, 57, 30, 57, 30, 57];
+    assert_eq!(
+        panel_scroll(&rows, 87, 0),
+        PanelScroll {
+            start: 0,
+            end: 2,
+            max_start: 4
+        }
+    );
+    assert_eq!(
+        panel_scroll(&rows, 87, 999),
+        PanelScroll {
+            start: 4,
+            end: 6,
+            max_start: 4
+        }
+    );
+    assert_eq!(
+        panel_scroll(&rows, 300, 999),
+        PanelScroll {
+            start: 0,
+            end: 6,
+            max_start: 0
+        }
+    );
+    assert_eq!(
+        panel_scroll(&[], 100, 999),
+        PanelScroll {
+            start: 0,
+            end: 0,
+            max_start: 0
+        }
+    );
+}

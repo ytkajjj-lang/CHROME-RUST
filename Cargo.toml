@@ -1,6 +1,6 @@
-﻿[package]
+[package]
 name = "chrome-rust"
-version = "0.1.0-beta.2"
+version = "0.1.0-beta.3"
 edition = "2024"
 rust-version = "1.101"
 description = "Chrome-Rust: a native Windows browser shell with a bundled CEF Chromium runtime"

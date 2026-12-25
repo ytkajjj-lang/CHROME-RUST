@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory=$true)][string]$SmokeScript,
     [ValidateSet('Chrome-Rust','Chrome-Rust CEF')][string]$AppName = 'Chrome-Rust',
     [string]$ShortcutRelativePath = 'Chrome-Rust beta.2.lnk',
+    [ValidateSet('0.1.0-beta.2','0.1.0-beta.3')][string]$Version = '0.1.0-beta.2',
     [int]$TimeoutSeconds = 180
 )
 $ErrorActionPreference = 'Stop'
@@ -145,7 +146,7 @@ function Drive-Installer($Tracking) {
         $state = (($windows | ForEach-Object { Fingerprint $_ }) -join '|')
         if ($state -ne $lastState) { $lastState=$state; $lastChange=Get-Date; Trace-Owned $Tracking $windows; $lastTrace=Get-Date }
         elseif (((Get-Date)-$lastTrace).TotalSeconds -ge 5) { Trace-Owned $Tracking $windows; $lastTrace=Get-Date }
-        $wizard=@($windows | Where-Object { $_.Visible -and $_.ClassName -eq 'TWizardForm' -and $_.Title -in @("Setup - $AppName","Setup - $AppName 0.1.0-beta.2") })
+        $wizard=@($windows | Where-Object { $_.Visible -and $_.ClassName -eq 'TWizardForm' -and $_.Title -in @("Setup - $AppName","Setup - $AppName $Version") })
         $unexpected=@($windows | Where-Object { $_.Visible -and $_.ClassName -eq '#32770' })
         if ($unexpected.Count -gt 0) { throw 'Unexpected installer modal dialog; refusing to interact.' }
         if ($wizard.Count -gt 1) { throw 'Ambiguous installer wizard.' }
@@ -193,7 +194,7 @@ function Modal-Text($Window) {
 function Drive-Uninstaller($Tracking) {
     $deadline=(Get-Date).AddSeconds($TimeoutSeconds)
     $confirmed=$false; $successDialog=$false; $lastTrace=[DateTime]::MinValue
-    $knownNames=@($AppName, "$AppName 0.1.0-beta.2")
+    $knownNames=@($AppName, "$AppName $Version")
     $confirmText=@($knownNames | ForEach-Object {"Are you sure you want to completely remove $_ and all of its components?"})
     $successText=@($knownNames | ForEach-Object {"$_ was successfully removed from your computer."})
     $knownTitles=@($knownNames | ForEach-Object {"$_ Uninstall"})

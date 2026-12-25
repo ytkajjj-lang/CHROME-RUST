@@ -21,6 +21,8 @@ SLOW_DATA = bytes(range(255, -1, -1)) * (16 * 1024 * 1024 // 256)
 DOWNLOADS = {
     "/download": ("fixture-1m.bin", FAST_DATA, 0.0),
     "/slow-download": ("fixture-16m.bin", SLOW_DATA, 0.075),
+    "/slow-download-cancel": ("fixture-16m.bin", SLOW_DATA, 0.075),
+    "/large-download": ("fixture-fast-16m.bin", SLOW_DATA, 0.0),
 }
 PIXEL = bytes.fromhex("47494638396101000100800000ffffff00000021f90401000000002c00000000010001000002024401003b")
 CHUNK = 65536
@@ -70,6 +72,7 @@ output{{font:18px monospace}} audio{{display:block;margin:20px 0}}</style>
 <h1>{title}</h1><nav><a href="/one">One</a><a href="/two">Two</a>
 <a href="/redirect">Redirect to Two</a><a href="/media">Media</a>
 <a href="/download">Download 1 MiB</a><a href="/slow-download">Download 16 MiB (paced)</a>
+<a href="/slow-download-cancel">Cancel fixture</a><a href="/large-download">Fast fixture 16 MiB</a>
 <a href="/block-test">Inert request check</a></nav><hr>{contents}</html>""".encode("utf-8")
 
 PAGES = {
@@ -107,9 +110,14 @@ class FixtureServer(ThreadingHTTPServer):
         self.log_path = Path(log_path) if log_path else None
         self.records = []
         self.lock = threading.Lock()
+        self.request_serial = 0
     @property
     def base_url(self):
         return f"http://{HOST}:{self.server_port}"
+    def next_request_id(self):
+        with self.lock:
+            self.request_serial += 1
+            return self.request_serial
     def record(self, **fields):
         record = {"time_utc": datetime.now(timezone.utc).isoformat(), **fields}
         with self.lock:
@@ -183,7 +191,9 @@ class Handler(BaseHTTPRequestHandler):
         else:
             status = 404
         sent = 0
-        self.server.record(route=category, method=self.command, status=status,
+        request_id = self.server.next_request_id()
+        started = time.monotonic()
+        self.server.record(request_id=request_id, route=category, method=self.command, status=status,
                            bytes_planned=len(body), byte_range=list(span) if span else None)
         try:
             self.send_response(status)
@@ -199,13 +209,16 @@ class Handler(BaseHTTPRequestHandler):
                     self.wfile.write(chunk)
                     self.wfile.flush()
                     sent += len(chunk)
+                    if delay and sent % (CHUNK * 4) == 0:
+                        self.server.record(request_id=request_id, route=category, method=self.command,
+                                           status=status, sent_progress=sent)
                     if delay and sent < len(body):
                         time.sleep(delay)
-            self.server.record(route=category, method=self.command, status=status,
-                               sent=sent, completed=True)
+            self.server.record(request_id=request_id, route=category, method=self.command, status=status,
+                               sent=sent, elapsed_seconds=round(time.monotonic()-started, 6), completed=True)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError):
-            self.server.record(route=category, method=self.command, status=status,
-                               sent=sent, completed=False)
+            self.server.record(request_id=request_id, route=category, method=self.command, status=status,
+                               sent=sent, elapsed_seconds=round(time.monotonic()-started, 6), completed=False)
         self.close_connection = True
 
 def main():

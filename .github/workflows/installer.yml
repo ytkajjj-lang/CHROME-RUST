@@ -1,10 +1,5 @@
 name: CEF beta.2 Setup EXE
 on:
-  push:
-    branches: [main, 'review/installer-beta2*']
-    paths:
-      - 'installer/**'
-      - '.github/workflows/installer.yml'
   workflow_dispatch:
 
 permissions:

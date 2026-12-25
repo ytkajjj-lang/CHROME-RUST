@@ -3,10 +3,13 @@ param(
     [string]$Python = 'python',
     [switch]$Manual,
     [switch]$Extended,
+    [switch]$SessionRestart,
+    [switch]$Downloads,
+    [switch]$Media,
     [int]$StartupSeconds = 20
 )
 $ErrorActionPreference = 'Stop'
-if ($Manual -and $Extended) { throw '-Manual and -Extended are mutually exclusive.' }
+if ($Manual -and ($Extended -or $SessionRestart -or $Downloads -or $Media)) { throw '-Manual cannot be combined with automated control/restart checks.' }
 if ($env:OS -ne 'Windows_NT') { throw 'Windows smoke requires Windows.' }
 $exePath = (Resolve-Path -LiteralPath $Exe).Path
 $bundle = Split-Path -Parent $exePath
@@ -39,7 +42,8 @@ $expectedPaths = @($entries.Name) + 'SHA256SUMS.json'
 if (@(Compare-Object @($expectedPaths | Sort-Object) @($actualPaths | Sort-Object)).Count -ne 0) { throw 'Unexpected/missing bundled files.' }
 Write-Host "Verified CEF bundle: $($entries.Count) files"
 
-$fixturePath = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot 'fixture_server.py')).Path
+$fixtureName = if ($Media) { 'media_fixture.py' } else { 'fixture_server.py' }
+$fixturePath = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot $fixtureName)).Path
 $pythonCommand = (Get-Command $Python -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 if ([string]::IsNullOrWhiteSpace($pythonCommand)) { throw 'Python application not found.' }
 $qa = Join-Path ([System.IO.Path]::GetTempPath()) ('ChromeRust-QA-' + [Guid]::NewGuid().ToString('N'))
@@ -52,7 +56,7 @@ $server = $null
 $browser = $null
 $passed = $false
 try {
-    $server = Start-Process -FilePath $pythonCommand -ArgumentList @(('"' + $fixturePath + '"'),'--ready-file',('"' + $ready + '"'),'--log',('"' + $log + '"')) -WindowStyle Hidden -PassThru
+    $server = Start-Process -FilePath $pythonCommand -ArgumentList @('-B',('"' + $fixturePath + '"'),'--ready-file',('"' + $ready + '"'),'--log',('"' + $log + '"')) -WindowStyle Hidden -PassThru
     $deadline = (Get-Date).AddSeconds($StartupSeconds)
     while (!(Test-Path -LiteralPath $ready)) {
         $server.Refresh()
@@ -86,7 +90,15 @@ try {
     if ($Extended) {
         & (Join-Path $PSScriptRoot 'extended-controls.ps1') -Browser $browser -Manifest $manifest -RequestLog $log -DownloadDirectory $downloads -QaDirectory $qa -TimeoutSeconds 45
     }
-    if ($Manual) {
+    if ($Downloads) {
+        & (Join-Path $PSScriptRoot 'download-controls.ps1') -Browser $browser -Manifest $manifest -RequestLog $log -DownloadDirectory $downloads -QaDirectory $qa -TimeoutSeconds 90
+    }
+    if ($Media) {
+        & (Join-Path $PSScriptRoot 'media-controls.ps1') -Browser $browser -Manifest $manifest -RequestLog $log -DownloadDirectory $downloads -QaDirectory $qa -TimeoutSeconds 45
+    }
+    if ($SessionRestart) {
+        & (Join-Path $PSScriptRoot 'session-restart.ps1') -Browser $browser -Manifest $manifest -RequestLog $log -ProfileDirectory $profile -DownloadDirectory $downloads -QaDirectory $qa -Exe $exePath -TimeoutSeconds 60
+    } elseif ($Manual) {
         Write-Host 'Run manual checklist in qa/README.md. Quit browser normally when done.'
         Read-Host 'Press Enter after manually closing browser'
         $browser.Refresh()
@@ -125,5 +137,5 @@ try {
         $server.Refresh()
         if (!$server.HasExited) { Stop-Process -Id $server.Id -ErrorAction SilentlyContinue }
     }
-    Write-Host "QA result: $(if ($passed) { if ($Extended) {'PASS extended/exit'} else {'PASS startup/exit only'} } else {'FAIL'}). Evidence: $qa"
+    Write-Host "QA result: $(if ($passed) { if ($SessionRestart) {'PASS session restart/exit'} elseif ($Media) {'PASS media/exit'} elseif ($Downloads) {'PASS downloads/exit'} elseif ($Extended) {'PASS extended/exit'} else {'PASS startup/exit only'} } else {'FAIL'}). Evidence: $qa"
 }

@@ -4,6 +4,7 @@ pub mod downloads;
 pub mod lifecycle;
 pub mod model;
 pub mod navigation;
+pub mod resource_policy;
 
 #[cfg(windows)]
 pub mod app;

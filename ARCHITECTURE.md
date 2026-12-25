@@ -1,37 +1,52 @@
-# Фактическая архитектура CEF-кандидата
+# Архитектура Chrome-Rust CEF beta.3
 
-| Файл | Ответственность |
-|---|---|
-| `src/app.rs` | `RunWinMain`, разделение browser/subprocess, проверка sandbox_info, CEF initialize/context ready, основной UI pump, команды, асинхронный writer сессии, согласование закрытия |
-| `src/window.rs` | Нативные Win32 controls/GDI, DPI, отдельные HWND контейнеры, viewport, панели, фокус |
-| `src/cef_browser.rs` | CEF ALLOY windowed browser, client handlers; события навигации/title/history, popup, fullscreen, before-unload, keyboard; IO resource filter |
-| `src/lifecycle.rs` | Чистый Tracker с tab ID + generation + CEF browser ID, Creating/Live/Closing, поздние события, ожидание завершения |
-| `src/model.rs` | Состояние вкладок, восстановление, закладки, preferences, атомарный JSON с резервной копией |
-| `src/downloads.rs` | CEF DownloadHandler, immutable snapshots, UI-local управление callback, уникальные каталоги, скорость / ETA |
-| `src/navigation.rs` | Разбор пользовательского адреса/поиска, фильтрация схем, IDN, безопасный URL logging helper |
-| `src/blocker.rs` | Потокобезопасный список правил, локальные исключения; по умолчанию выключен |
-| `qa/` | Локальный loopback server, WAV test tone, synthetic file/Range requests, Windows smoke checklist |
+**Один main, много маленьких исходных модулей.** Rust оболочка и официальный постоянно обновляемый CEF Chromium runtime поставляются вместе. Не переписанный с нуля Chromium и не Edge/WebView2.
 
-```mermaid
-flowchart TB
-    A["Vendor bootstrap.exe / sandbox_info"] --> B["chrome-rust.dll / RunWinMain"]
-    B --> C["CefExecuteProcess, renderer/GPU etc"]
-    B --> D["Browser process: CefInitialize + context initialized"]
-    D --> W["Win32 host window + per-tab container"]
-    D --> V["CEF browser per loaded tab, common cache"]
-    W --> Q["UI command queue"]
-    V --> E["Lifecycle / navigation events"]
-    Q --> S["App + Tracker + Model"]
-    E --> S
-    S --> W
-    S --> V
-    S --> P["Async session writer / own profile"]
-    V --> DL["CEF native DownloadHandler"]
-    V --> IO["CEF resource request handler / thread-safe filter"]
+## Дерево и владение
+
+| Область | Основные файлы | Ответственность |
+|---|---|---|
+| app | app/mod.rs, entry.rs, profile.rs, browser.rs, chrome.rs, commands.rs, events.rs, resource.rs, shutdown.rs, dialogs.rs | Точка входа RunWinMain, один native UI thread, одна модель, одна очередь CEF событий / команд, координация браузеров/профиля, жизненный цикл, завершение. |
+| cef_browser | mod.rs, state.rs, view.rs, client.rs, lifecycle.rs, navigation.rs, input.rs | Безопасные CEF callbacks (числовой идентификатор вкладки+generation), native child HWND, переходы, обработчики и TLS. |
+| model | mod.rs, storage.rs, sanitize.rs, tests.rs | Модель вкладок/закладок/настроек, ленивое восстановление активной вкладки, bounded tolerant session decode, backup/atomic save, никакой поддельной истории. |
+| window | mod.rs, ffi.rs, layout.rs + layout/tests.rs, theme.rs, controls.rs, chrome.rs, keyboard.rs, messages.rs, tabs.rs, panels.rs | Win32 UI, шрифты/DPI, независимая раскладка, панели, accessible names, клавиатура и scrollbar/tab overflow. |
+| downloads | mod.rs, model.rs, paths.rs, registry.rs, native.rs, native/callbacks.rs, tests.rs | Native CEF downloads, действие только по callback подтверждению, уникальные пути, progress/ETA, очистка пустых собственных reservations, bounded registry. |
+| navigation | mod.rs, policy.rs, tests.rs | Адресная строка, search, Unicode/IP/файлы, allowlist, origin/site keys и безопасные логи. |
+| lifecycle | mod.rs, tests.rs | Exact lifecycle identity: tab_id, generation, browser_id; создание, закрытие, orphan teardown и graceful exit. |
+| resource_policy.rs | pure policy + tests | Явная выгрузка только после проверки наличия другой вкладки, отсутствия активной загрузки и подтверждения пользователя. |
+| blocker.rs | domain filter + tests | Необязательный фильтр только выбранных типов сторонних запросов; по умолчанию выключен. |
+| qa | loopback fixture + отдельные native controls/download/restart/media harness | Только отдельный профиль/загрузки и запущенные этим тестом процессы, без пользовательских аккаунтов или фальшивых замеров. |
+| installer | интерактивный setup, проверка SHA и CI | Комплект официального runtime в одном установщике, per-user без прав администратора, профиль и загрузки вне install directory. |
+
+## Поток событий
+
+```
+native Win32 controls → CommandQueue (UI thread)
+                         ↓
+                     App coordinator
+                         ↓
+          Model / Browser lifecycle / DownloadManager
+                         ↓
+                  CEF native View (child HWND)
+                         ↓
+         CEF callbacks → exact-generation BrowserEvent
+                         ↓
+               App updates model + UI state
+                         ↓
+     bounded async writer → profile/session.json + backup
 ```
 
-Контроллеры CEF остаются в UI browser process. CEF event handler wrappers не хранят Rust UI Rc состояния, доступ к которому идёт по key на UI потоке; callbacks IO получают только потокобезопасные данные правил. App не держит RefCell borrow при вызове CEF. Нативный HWND каждой вкладки удаляется только в закрывающем уведомлении для данного browser id; завершение CEF после обработки всех pending/closing browser objects и освобождения ссылок. Renderer/GPU процессы не открывают host JSON/profile lock: ExecuteProcess выполняется до browser-only initialization.
+Контроллеры CEF остаются живыми при переключении вкладок. Разметка окна и UI не отключают GPU, TLS, sandbox, аудио или защищенные механизмы Chromium. Нет отдельного незащищённого renderer subprocess; все процессы идут через pinned vendor bootstrap.
 
-Сессия не включает cookies, содержимое страниц/форм, пароли. CEF ведёт свой обычный изолированный web profile (включая cookie/cache), приложение его не импортирует. Сохранённые URL очищаются от userinfo и очевидных auth parameters. Из произвольного текста/URL невозможно гарантированно распознать все секреты. Лог CEF отключён; UI сообщения не отправляются по сети.
+## Разгрузка ресурсов без обрыва музыки
 
-Фильтр не заменяет HTTPS, сетевой стек, разрешения, проверку сертификатов или DRM CEF. Chromium отвечает за сеть, JS, рендер, звук, GPU и web APIs. Количество renderer процессов выбирает Chromium. В программной реализации нет искусственного отключения фонового звука. Отдельно проверяется живой Windows запуск и все пользовательские сценарии; эта схема не является подтверждением runtime-работы.
+- При восстановлении сессии из файла создаётся **только активная вкладка**. Другие восстанавливаются по выбору пользователя, а не все одновременно.
+- Скрытые загруженные страницы остаются в CEF. CEF native не предоставляет надёжный признак реально тихой вкладки/несохранённой формы, поэтому неизвестное состояние не считается тишиной. Нет автоматического принудительного suspension/discard активных страниц или скачиваний. Ручная выгрузка предупреждает о потере временной истории, звука, форм и не допускается при активной загрузке.
+- Обновление менеджера загрузок остаётся активным (таймауты подтверждения, скорость, cleanup), но строки панели не создаются в закрытом UI; native path/callback handles не перечитываются на каждом прогресс-событии. Это конкретное сокращение работы, не обещание процента FPS/RAM.
+- Локальная QA media fixture проверяет неподменённый PCM timeline при реальной пользовательской активации, смене вкладок, сворачивании и локальной загрузке. Снимки working set/private bytes собираются только у точного дерева тестового браузера. См. фактические результаты CI; не равны измерению физического звукового выхода, YouTube или ПК пользователя.
+
+## Runtime и данные
+
+Поставляемые официальные CEF DLL, .pak, V8 snapshot, ICU и locales **должны находиться в одной runtime директории рядом с chrome-rust.exe и chrome-rust.dll**. Это штатный sandbox bootstrap, а не монолит исходников. Профиль и браузерные файлы раздельны: %LOCALAPPDATA%\ChromeRust (CEF/cache, JSON), Downloads\Chrome-Rust. Установщик использует отдельный per-user Programs\Chrome-Rust version directory, uninstaller не удаляет profile/downloads.
+
+Реальные совместимость YouTube, OpenGL/DirectX/video decoding, 8GB/GTX1050Ti latency, долгий idle во время игры, защита media/DRM требуют отдельных тестов. Обходов DRM/авторизации/античитов нет.

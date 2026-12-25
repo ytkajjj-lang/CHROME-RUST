@@ -49,3 +49,13 @@ Use `Get-FileHash -Algorithm SHA256 <QA downloads path>` for file verification; 
 ## Current execution status
 
 Protocol tests can be run on Linux. Windows smoke is **NOT RUN** until a Windows host with complete CEF bundle is connected and an actual isolated execution succeeds.
+
+
+## beta.3 native regression phases
+
+- `-Extended -Downloads -SessionRestart`: base native tabs and hash; paced 16 MiB download pause/resume/cancel and cleanup; actual process restart from persisted isolated profile with only active tab loading, bookmarks/settings preserved.
+- `-Media`: separate fresh profile/loopback fixture, trusted UIA user activation of a synthetic local WAV, page timeline and visibility through tab switching/minimize/overlap with paced CEF download; exact test-owned process tree memory snapshots. No injected JS/autoplay override, no sound-device or YouTube claim.
+- `rustc --edition 2024 --test qa/window-layout-tests.rs -o layout-tests`: independent pure geometry regression.
+- `python -B -m unittest discover -s qa -p 'test_*fixture.py' -v`: combined HTTP fixture protocol tests.
+
+Actual results must be read from the matching GitHub Actions run. Never mark unavailable native UIA or phase as pass.

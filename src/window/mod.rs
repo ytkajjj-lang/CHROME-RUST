@@ -1,0 +1,335 @@
+//! Native Win32 chrome; handlers enqueue host commands and never call CEF.
+#![allow(clippy::too_many_arguments)]
+
+use crate::app_types::{Command, CommandQueue, DownloadView, Panel, TabView, WAKE};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    ffi::c_void,
+    mem, ptr,
+};
+use windows::{
+    Win32::Foundation::{HWND, RECT},
+    core::{Error, Result},
+};
+
+mod chrome;
+mod controls;
+mod ffi;
+mod keyboard;
+mod layout;
+mod messages;
+mod panels;
+mod tabs;
+mod theme;
+
+use ffi::*;
+use messages::{child_proc, container_proc, window_proc};
+use theme::*;
+
+const ID_EDIT: usize = 10;
+const ID_STATUS: usize = 11;
+const ID_BACK: usize = 12;
+const ID_FORWARD: usize = 13;
+const ID_REFRESH: usize = 14;
+const ID_NEW: usize = 15;
+const ID_CLOSE: usize = 16;
+const ID_MARK: usize = 17;
+const ID_BOOKMARKS: usize = 18;
+const ID_DOWNLOADS: usize = 19;
+const ID_ADBLOCK: usize = 20;
+const ID_UNLOAD: usize = 21;
+const ID_FULL: usize = 22;
+const ID_PANEL_CLOSE: usize = 23;
+const ID_PANEL_HEADER: usize = 24;
+const ID_EXCEPTION: usize = 25;
+const ID_TAB_PREV: usize = 26;
+const ID_TAB_NEXT: usize = 27;
+const ID_PANEL_UP: usize = 28;
+const ID_PANEL_DOWN: usize = 29;
+const FIRST_DYNAMIC: usize = 100;
+const TAB_CONTAINER_CLASS: &str = "ChromeRustTabContainer";
+struct Control {
+    hwnd: Handle,
+    action: Option<Command>,
+    selected: bool,
+    display: Option<String>,
+}
+struct TabControl {
+    id: u64,
+    title: String,
+    hwnd: Handle,
+    close: Handle,
+}
+struct PanelRow {
+    key: (u64, u8),
+    controls: Vec<Handle>,
+}
+struct State {
+    hwnd: Cell<Handle>,
+    instance: Handle,
+    queue: CommandQueue,
+    controls: RefCell<BTreeMap<usize, Control>>,
+    tabs: RefCell<Vec<TabControl>>,
+    containers: RefCell<BTreeMap<u64, Handle>>,
+    active: Cell<Option<u64>>,
+    panel_rows: RefCell<Vec<PanelRow>>,
+    panel: Cell<Panel>,
+    panel_offset: Cell<usize>,
+    full: Cell<bool>,
+    saved: Cell<Option<Placement>>,
+    next_id: Cell<usize>,
+    address_dirty: Cell<bool>,
+    setting_address: Cell<bool>,
+    dpi: Cell<u32>,
+    font: Cell<Handle>,
+    hover: Cell<Handle>,
+    status_base: RefCell<String>,
+    bg: Handle,
+    button_bg: Handle,
+    active_bg: Handle,
+}
+impl State {
+    fn emit(&self, command: Command) {
+        self.queue.borrow_mut().push_back(command);
+        let hwnd = self.hwnd.get();
+        if !hwnd.is_null() {
+            unsafe {
+                PostMessageW(hwnd, WAKE, 0, 0);
+            }
+        }
+    }
+    fn h(&self, id: usize) -> Handle {
+        self.controls.borrow().get(&id).map_or(NULL, |c| c.hwnd)
+    }
+    fn scale(&self, px: i32) -> i32 {
+        layout::scale(self.dpi.get(), px)
+    }
+}
+pub struct Window {
+    state: Box<State>,
+}
+impl Window {
+    pub fn new(queue: CommandQueue) -> Result<Self> {
+        unsafe {
+            let instance = GetModuleHandleW(ptr::null());
+            let name = wide("ChromeRustHostWindow");
+            let class = WndClass {
+                style: 3,
+                proc: Some(window_proc),
+                cls_extra: 0,
+                wnd_extra: 0,
+                instance,
+                icon: NULL,
+                cursor: LoadCursorW(NULL, 32512usize as *const u16),
+                brush: NULL,
+                menu: ptr::null(),
+                name: name.as_ptr(),
+            };
+            if RegisterClassW(&class) == 0 {
+                let error = Error::from_thread();
+                if error.code().0 != 0x80070582_u32 as i32 {
+                    return Err(error);
+                }
+            }
+            let tab_class_name = wide(TAB_CONTAINER_CLASS);
+            let tab_class = WndClass {
+                proc: Some(container_proc),
+                name: tab_class_name.as_ptr(),
+                ..class
+            };
+            if RegisterClassW(&tab_class) == 0 {
+                let error = Error::from_thread();
+                if error.code().0 != 0x80070582_u32 as i32 {
+                    return Err(error);
+                }
+            }
+            let mut state = Box::new(State {
+                hwnd: Cell::new(NULL),
+                instance,
+                queue,
+                controls: RefCell::new(BTreeMap::new()),
+                tabs: RefCell::new(Vec::new()),
+                containers: RefCell::new(BTreeMap::new()),
+                active: Cell::new(None),
+                panel_rows: RefCell::new(Vec::new()),
+                panel: Cell::new(Panel::None),
+                panel_offset: Cell::new(0),
+                full: Cell::new(false),
+                saved: Cell::new(None),
+                next_id: Cell::new(FIRST_DYNAMIC),
+                address_dirty: Cell::new(false),
+                setting_address: Cell::new(false),
+                dpi: Cell::new(96),
+                font: Cell::new(NULL),
+                hover: Cell::new(NULL),
+                status_base: RefCell::new("Готово".into()),
+                bg: CreateSolidBrush(BACKGROUND),
+                button_bg: CreateSolidBrush(CONTROL),
+                active_bg: CreateSolidBrush(ACTIVE),
+            });
+            let window = CreateWindowExW(
+                0,
+                name.as_ptr(),
+                wide("Chrome-Rust").as_ptr(),
+                WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+                i32::MIN,
+                i32::MIN,
+                1120,
+                760,
+                NULL,
+                NULL,
+                instance,
+                (&mut *state as *mut State).cast(),
+            );
+            let result = Self { state };
+            if window.is_null() {
+                return Err(Error::from_thread());
+            }
+            let dark = 1i32;
+            DwmSetWindowAttribute(
+                window,
+                20,
+                (&dark as *const i32).cast(),
+                mem::size_of::<i32>() as u32,
+            );
+            result.state.update_dpi(GetDpiForWindow(window));
+            let mut monitor = MonitorInfo {
+                size: mem::size_of::<MonitorInfo>() as u32,
+                monitor: RECT::default(),
+                work: RECT::default(),
+                flags: 0,
+            };
+            if GetMonitorInfoW(MonitorFromWindow(window, 2), &mut monitor) != 0 {
+                let aw = monitor.work.right - monitor.work.left;
+                let ah = monitor.work.bottom - monitor.work.top;
+                let width = result
+                    .state
+                    .scale(1120)
+                    .min((aw - result.state.scale(20)).max(1));
+                let height = result
+                    .state
+                    .scale(760)
+                    .min((ah - result.state.scale(20)).max(1));
+                SetWindowPos(
+                    window,
+                    NULL,
+                    monitor.work.left + (aw - width) / 2,
+                    monitor.work.top + (ah - height) / 2,
+                    width,
+                    height,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+            result.state.init()?;
+            SetTimer(window, 1, 500, NULL);
+            Ok(result)
+        }
+    }
+    pub fn hwnd(&self) -> HWND {
+        HWND(self.state.hwnd.get())
+    }
+    pub fn show(&self) {
+        unsafe {
+            ShowWindow(self.state.hwnd.get(), SW_SHOW);
+            UpdateWindow(self.state.hwnd.get());
+        }
+    }
+    pub fn destroy(&self) {
+        let h = self.state.hwnd.get();
+        if !h.is_null() {
+            unsafe {
+                if IsWindow(h) != 0 {
+                    DestroyWindow(h);
+                }
+            }
+        }
+    }
+    pub fn viewport(&self) -> RECT {
+        self.state.viewport()
+    }
+
+    pub fn set_fullscreen(&self, full: bool) {
+        let s = &self.state;
+        if s.full.get() == full {
+            return;
+        }
+        let hwnd = s.hwnd.get();
+        unsafe {
+            if full {
+                let mut placement = Placement {
+                    length: mem::size_of::<Placement>() as u32,
+                    ..Default::default()
+                };
+                if GetWindowPlacement(hwnd, &mut placement) == 0 {
+                    return;
+                }
+                let mut info = MonitorInfo {
+                    size: mem::size_of::<MonitorInfo>() as u32,
+                    monitor: RECT::default(),
+                    work: RECT::default(),
+                    flags: 0,
+                };
+                if GetMonitorInfoW(MonitorFromWindow(hwnd, 2), &mut info) == 0 {
+                    return;
+                }
+                s.saved.set(Some(placement));
+                s.full.set(true);
+                ShowWindow(hwnd, SW_RESTORE);
+                SetWindowLongPtrW(
+                    hwnd,
+                    GWL_STYLE,
+                    (WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN) as isize,
+                );
+                let r = info.monitor;
+                SetWindowPos(
+                    hwnd,
+                    NULL,
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            } else {
+                s.full.set(false);
+                SetWindowLongPtrW(
+                    hwnd,
+                    GWL_STYLE,
+                    (WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN) as isize,
+                );
+                if let Some(p) = s.saved.take() {
+                    SetWindowPlacement(hwnd, &p);
+                }
+                SetWindowPos(
+                    hwnd,
+                    NULL,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE | 1 | 2,
+                );
+            }
+        }
+        s.relayout();
+        s.emit(Command::Resize);
+    }
+}
+impl Drop for Window {
+    fn drop(&mut self) {
+        self.destroy();
+        unsafe {
+            for h in [
+                self.state.bg,
+                self.state.button_bg,
+                self.state.active_bg,
+                self.state.font.get(),
+            ] {
+                if !h.is_null() {
+                    DeleteObject(h);
+                }
+            }
+        }
+    }
+}

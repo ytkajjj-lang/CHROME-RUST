@@ -9,3 +9,8 @@
 Команда сборки в Windows PowerShell, установленный Inno Setup 6.7.1: .\installer\BUILD-SETUP.ps1 -Work "$env:TEMP\ChromeRust-Setup-Build" -Output "$PWD\dist\setup"
 
 Публикация Setup EXE допускается только после реальной интерактивной установки на отдельном Windows runner, проверки установленного комплекта тем же native smoke (вкладки/навигация/CEF download SHA256/изолированная сессия), штатного удаления и проверки сохранности тестового профиля и загрузок. См. фактический статус [Installer CI](https://github.com/ytkajjj-lang/CHROME-RUST/actions). Это не ручная проверка YouTube или производительности на ПК пользователя.
+
+
+## Beta.3 and later validated bundle
+
+One installer template. BUILD-FROM-VERIFIED-ZIP.ps1 accepts a precise, independently verified CI ZIP and its SHA256 sidecar, validates the complete official runtime manifest before compilation, and writes version-specific Setup EXE/checksum. The native build job passes artifact **by exact ID**; a dedicated Windows runner tests the installed bundle and the actual interactive uninstall. The published beta.2 Setup remains tied to its already verified beta.2 portable release, never replaced. beta.3 uses its own versioned AppId, folder, and shortcut.

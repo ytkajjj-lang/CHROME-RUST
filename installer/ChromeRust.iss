@@ -8,16 +8,35 @@
   #error "OutputFolder must be specified."
 #endif
 
+#ifndef ProductVersion
+  #define ProductVersion "0.1.0-beta.2"
+#endif
+#ifndef VersionFolder
+  #define VersionFolder "beta.2"
+#endif
+#ifndef ShortcutName
+  #define ShortcutName "Chrome-Rust beta.2"
+#endif
+#ifndef OutputName
+  #define OutputName "Chrome-Rust-CEF-0.1.0-beta.2-Setup-x64"
+#endif
+#ifndef NativeVersion
+  #define NativeVersion "0.1.0.2"
+#endif
+#ifndef SetupAppId
+  #define SetupAppId "{{F05EA3CE-1973-42DD-9919-49D40BD08F2B}"
+#endif
+
 [Setup]
-AppId={{F05EA3CE-1973-42DD-9919-49D40BD08F2B}
+AppId={#SetupAppId}
 AppName=Chrome-Rust
-AppVersion=0.1.0-beta.2
-AppVerName=Chrome-Rust 0.1.0-beta.2
+AppVersion={#ProductVersion}
+AppVerName=Chrome-Rust {#ProductVersion}
 AppPublisher=Chrome-Rust
 AppPublisherURL=https://github.com/ytkajjj-lang/CHROME-RUST
-DefaultDirName={localappdata}\Programs\Chrome-Rust\beta.2
-DefaultGroupName=Chrome-Rust beta.2
-UninstallDisplayName=Chrome-Rust 0.1.0-beta.2
+DefaultDirName={localappdata}\Programs\Chrome-Rust\{#VersionFolder}
+DefaultGroupName={#ShortcutName}
+UninstallDisplayName=Chrome-Rust {#ProductVersion}
 UninstallDisplayIcon={app}\browser\chrome-rust.exe
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
@@ -38,10 +57,10 @@ Compression=lzma2/normal
 LZMADictionarySize=16384
 SolidCompression=yes
 OutputDir={#OutputFolder}
-OutputBaseFilename=Chrome-Rust-CEF-0.1.0-beta.2-Setup-x64
-VersionInfoVersion=0.1.0.2
-VersionInfoProductVersion=0.1.0.2
-VersionInfoDescription=Chrome-Rust CEF Windows x64 beta.2 installer
+OutputBaseFilename={#OutputName}
+VersionInfoVersion={#NativeVersion}
+VersionInfoProductVersion={#NativeVersion}
+VersionInfoDescription=Chrome-Rust CEF Windows x64 {#ProductVersion} installer
 SetupLogging=yes
 
 [Languages]
@@ -55,8 +74,8 @@ Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 Source: "{#PayloadDir}\*"; DestDir: "{app}\browser"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{userprograms}\Chrome-Rust beta.2"; Filename: "{app}\browser\chrome-rust.exe"; WorkingDir: "{app}\browser"; Check: StartMenuAvailable
-Name: "{userdesktop}\Chrome-Rust beta.2"; Filename: "{app}\browser\chrome-rust.exe"; WorkingDir: "{app}\browser"; Tasks: desktopicon; Check: DesktopAvailable
+Name: "{userprograms}\{#ShortcutName}"; Filename: "{app}\browser\chrome-rust.exe"; WorkingDir: "{app}\browser"; Check: StartMenuAvailable
+Name: "{userdesktop}\{#ShortcutName}"; Filename: "{app}\browser\chrome-rust.exe"; WorkingDir: "{app}\browser"; Tasks: desktopicon; Check: DesktopAvailable
 
 [Code]
 function IsSameOrUnder(const Child, Parent: String): Boolean;
@@ -88,12 +107,12 @@ end;
 
 function StartMenuAvailable: Boolean;
 begin
-  Result := not FileExists(ExpandConstant('{userprograms}\Chrome-Rust beta.2.lnk'));
+  Result := not FileExists(ExpandConstant('{userprograms}\{#ShortcutName}.lnk'));
 end;
 
 function DesktopAvailable: Boolean;
 begin
-  Result := not FileExists(ExpandConstant('{userdesktop}\Chrome-Rust beta.2.lnk'));
+  Result := not FileExists(ExpandConstant('{userdesktop}\{#ShortcutName}.lnk'));
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -123,12 +142,12 @@ begin
   end;
   if not StartMenuAvailable then
   begin
-    Result := 'A shortcut called Chrome-Rust beta.2 already exists. This setup will not replace another shortcut.';
+    Result := 'A shortcut called {#ShortcutName} already exists. This setup will not replace another shortcut.';
     Exit;
   end;
   if WizardIsTaskSelected('desktopicon') and not DesktopAvailable then
   begin
-    Result := 'A desktop shortcut called Chrome-Rust beta.2 already exists. Uncheck the desktop shortcut task.';
+    Result := 'A desktop shortcut called {#ShortcutName} already exists. Uncheck the desktop shortcut task.';
     Exit;
   end;
 end;
