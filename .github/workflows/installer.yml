@@ -1,0 +1,128 @@
+name: CEF beta.2 Setup EXE
+on:
+  push:
+    branches: [main, 'review/installer-beta2*']
+    paths:
+      - 'installer/**'
+      - '.github/workflows/installer.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  setup:
+    name: Build and verify interactive Setup (Windows x64)
+    runs-on: windows-2022
+    timeout-minutes: 30
+    outputs:
+      artifact_id: ${{ steps.setup_artifact.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Compile with preinstalled Inno Setup from verified beta.2 ZIP
+        shell: pwsh
+        run: |
+          .\installer\BUILD-SETUP.ps1 -Work "$env:RUNNER_TEMP/setup-build" -Output "$PWD/dist/setup"
+          $exe = Join-Path $PWD 'dist/setup/Chrome-Rust-CEF-0.1.0-beta.2-Setup-x64.exe'
+          $signature = Get-AuthenticodeSignature -FilePath $exe
+          Write-Host "Setup Authenticode: $($signature.Status)"
+      - name: Install using the real wizard, verify installed bundle, launch and uninstall
+        shell: pwsh
+        run: |
+          $exe = Join-Path $PWD 'dist/setup/Chrome-Rust-CEF-0.1.0-beta.2-Setup-x64.exe'
+          .\installer\QA-SETUP.ps1 -Installer $exe -SmokeScript .\qa\smoke-windows.ps1 -AppName Chrome-Rust -ShortcutRelativePath 'Chrome-Rust beta.2.lnk'
+      - name: Upload the tested Setup EXE
+        id: setup_artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Chrome-Rust-CEF-beta2-Setup-x64-${{ github.run_attempt }}
+          path: |
+            dist/setup/Chrome-Rust-CEF-0.1.0-beta.2-Setup-x64.exe
+            dist/setup/SHA256-Setup.txt
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Save only installer and isolated browser QA reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: setup-qa-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/ChromeRust-InstallerQA-*/installer-qa.json
+            ${{ runner.temp }}/ChromeRust-InstallerQA-*/install.log
+            ${{ runner.temp }}/ChromeRust-InstallerQA-*/uninstall.log
+            ${{ runner.temp }}/ChromeRust-InstallerQA-*/browser-evidence/ChromeRust-QA-*/manifest.json
+            ${{ runner.temp }}/ChromeRust-InstallerQA-*/browser-evidence/ChromeRust-QA-*/requests.jsonl
+            ${{ runner.temp }}/ChromeRust-InstallerQA-*/browser-evidence/ChromeRust-QA-*/extended-controls.json
+          if-no-files-found: ignore
+
+  attach:
+    name: Attach verified Setup EXE to existing beta.2 prerelease
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish-installer-beta.2]')
+    needs: setup
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.setup.outputs.artifact_id }}
+          merge-multiple: true
+          path: deliver
+      - name: Verify the exact tested installer hash
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd deliver
+          name='Chrome-Rust-CEF-0.1.0-beta.2-Setup-x64.exe'
+          [[ -f "$name" && -f SHA256-Setup.txt ]]
+          [[ "$(wc -l < SHA256-Setup.txt)" == 1 ]]
+          [[ "$(cut -c 67- SHA256-Setup.txt)" == "$name" ]]
+          sha256sum --check SHA256-Setup.txt
+      - name: Add EXE only; preserve existing release/tag and ZIP
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == 'ytkajjj-lang/CHROME-RUST' ]]
+          [[ "$GITHUB_REF" == 'refs/heads/main' ]]
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$(git ls-remote origin refs/heads/main | cut -f1)" == "$GITHUB_SHA" ]]
+          tag=v0.1.0-beta.2
+          [[ "$(git ls-remote origin "refs/tags/$tag" | cut -f1)" == '6a915335556e1dd1bd9eaf9c8c2beec7920dd41f' ]]
+          exe=Chrome-Rust-CEF-0.1.0-beta.2-Setup-x64.exe
+          gh release view "$tag" --json isDraft,isPrerelease,assets,body > original.json
+          python3 - <<'PY'
+          import json
+          r=json.load(open("original.json"))
+          assert not r["isDraft"] and r["isPrerelease"]
+          names={asset["name"] for asset in r["assets"]}
+          assert {"Chrome-Rust-CEF-0.1.0-beta.2-windows-x64.zip","SHA256SUMS.txt"} <= names
+          assert not ({"Chrome-Rust-CEF-0.1.0-beta.2-Setup-x64.exe","SHA256-Setup.txt"} & names)
+          with open("release-notes.md","w",encoding="utf-8") as f:
+              f.write("### Установка EXE (рекомендуемый вариант)\n\n"
+                      "Скачайте **Chrome-Rust-CEF-0.1.0-beta.2-Setup-x64.exe**, "
+                      "запустите как обычный пользователь и следуйте мастеру установки. "
+                      "Полный официальный CEF входит внутрь, Edge WebView2 не нужен. "
+                      "Нужны Windows x64 10/11 и, если отсутствует, штатный Visual C++ Redistributable. "
+                      "Установщик без цифровой подписи. SHA256 указан в SHA256-Setup.txt. "
+                      "Профиль и пользовательские загрузки при удалении программы сохраняются. "
+                      "Ниже — прежний portable ZIP как альтернативный вариант.\n\n")
+              f.write(r["body"] or "")
+          PY
+          # Never replace an existing asset — an unexpected collision fails the job.
+          gh release upload "$tag" "deliver/$exe" deliver/SHA256-Setup.txt
+          gh release edit "$tag" --notes-file release-notes.md
