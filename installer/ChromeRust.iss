@@ -1,3 +1,6 @@
+#if Ver < 0x06070100 || Ver >= 0x06070200
+  #error Only preinstalled Inno Setup 6.7.1 compiler supported.
+#endif
 #ifndef PayloadDir
   #error "PayloadDir must point to the exact verified Chrome-Rust beta.2 bundle."
 #endif

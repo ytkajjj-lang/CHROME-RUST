@@ -53,16 +53,10 @@ $iscc = Join-Path "${env:ProgramFiles(x86)}" 'Inno Setup 6/ISCC.exe'
 if (!(Test-Path -LiteralPath $iscc -PathType Leaf)) {
     $iscc = (Get-Command ISCC.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 }
-# ISCC's PE version resource may be zero; trust the actual compiler's own
-# read-only help/banner version, not a version guessed from the file resource.
-$banner = (& $iscc '/?' 2>&1 | Out-String)
-$versionMatch = [regex]::Match($banner, '(?im)\bInno Setup\s+6\.7\.1\b')
-if (!$versionMatch.Success) {
-    Write-Host $banner
-    throw 'Expected preinstalled Inno Setup 6.7.1 compiler banner; no substitute tool installed.'
-}
-$version = '6.7.1'
-Write-Host "Preinstalled Inno Setup: $version; verified portable payload: $($entries.Count) files"
+# ISCC's Windows file version resource may be zero; the exact compiler
+# version is enforced by the official ISPP Ver macro in ChromeRust.iss.
+# ISCC prints the actual compiler engine version during compilation.
+Write-Host "Preinstalled Inno Setup path: $iscc; verified portable payload: $($entries.Count) files"
 $iss = Join-Path $PSScriptRoot 'ChromeRust.iss'
 & $iscc "/DPayloadDir=$payload" "/DOutputFolder=$outputFull" $iss
 if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed.' }
