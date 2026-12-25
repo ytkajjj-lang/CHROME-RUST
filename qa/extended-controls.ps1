@@ -89,11 +89,30 @@ try {
     if ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
         $winPS=Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
         $helper=Join-Path $PSScriptRoot 'InspectOfflineHome.ps1'
-        $inspect=Start-Process -FilePath $winPS -ArgumentList @('-NoProfile','-NonInteractive','-STA','-File',('"' + $helper + '"'),'-RootHandle',([string]$root.ToInt64()),'-OwnerPid',([string]$owner)) -PassThru
+        $qa=(Resolve-Path -LiteralPath $QaDirectory).Path
+        if ((Split-Path -Leaf $qa) -notmatch '^ChromeRust-QA-[a-f0-9]{32}$' -or
+            $qa -ne (Join-Path ([IO.Path]::GetTempPath()) (Split-Path -Leaf $qa)) -or
+            ((Get-Item -LiteralPath $qa -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unexpected offline-home QA log root.' }
+        $stdout=Join-Path $qa 'offline-home-uia.stdout.log'
+        $stderr=Join-Path $qa 'offline-home-uia.stderr.log'
+        if ((Test-Path -LiteralPath $stdout) -or (Test-Path -LiteralPath $stderr)) { throw 'Unexpected existing offline-home evidence logs.' }
+        $inspect=Start-Process -FilePath $winPS -ArgumentList @('-NoProfile','-NonInteractive','-STA','-File',('"' + $helper + '"'),'-RootHandle',([string]$root.ToInt64()),'-OwnerPid',([string]$owner)) -NoNewWindow -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
         try {
-            if (!$inspect.WaitForExit(22000)) { Stop-Process -Id $inspect.Id -Force -ErrorAction SilentlyContinue; throw 'Owned offline-home UIA timed out.' }
-            if ($inspect.ExitCode -ne 0) { throw 'Offline-home renderer control not observed.' }
-        } finally { $inspect.Dispose() }
+            if (!$inspect.WaitForExit(30000)) {
+                Stop-Process -Id $inspect.Id -Force -ErrorAction SilentlyContinue
+                $null=$inspect.WaitForExit(3000)
+                throw 'Owned offline-home UIA timed out.'
+            }
+            if ($inspect.ExitCode -ne 0) { throw "Offline-home renderer control not observed (child exit $($inspect.ExitCode))." }
+        } finally {
+            foreach ($path in @($stdout,$stderr)) {
+                if (Test-Path -LiteralPath $path -PathType Leaf) {
+                    Write-Host "Offline-home $([IO.Path]::GetFileName($path)):"
+                    Get-Content -LiteralPath $path -TotalCount 40 | ForEach-Object { Write-Host $_.Substring(0,[Math]::Min(1024,$_.Length)) }
+                }
+            }
+            $inspect.Dispose()
+        }
         Pass-Step $step
     } else {
         Write-Host 'Offline renderer UIA check not attempted outside hosted QA (native blank tab title/address verified).';

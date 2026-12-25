@@ -85,14 +85,32 @@ function Event-Count([string]$Kind,[string]$Stage) {
     if (@($selected|Where-Object {!$_.trusted -or !$_.activated}).Count -gt 0) { throw 'Inert test action lacked native trusted activation.' }
     return $selected.Count
 }
-function Invoke-OwnedFixture([string]$Kind) {
+function Invoke-OwnedFixture([ValidateSet('marker','file','popup','verify','blob')][string]$Kind) {
     $winPS=Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
     $helper=Join-Path $PSScriptRoot 'InvokeSecurityMarker.ps1'
-    $proc=Start-Process -FilePath $winPS -ArgumentList @('-NoProfile','-NonInteractive','-STA','-File',('"' + $helper + '"'),'-RootHandle',([string]$root.ToInt64()),'-OwnerPid',([string]$owner),'-Action',$Kind) -PassThru
+    # $qa is the already validated, fresh non-reparse local QA root. Verify may
+    # run twice: unique log names keep both child observations.
+    $suffix=$Kind+'-'+[guid]::NewGuid().ToString('N')
+    $stdout=Join-Path $qa ('security-uia-'+$suffix+'.stdout.log')
+    $stderr=Join-Path $qa ('security-uia-'+$suffix+'.stderr.log')
+    if ((Test-Path -LiteralPath $stdout) -or (Test-Path -LiteralPath $stderr)) { throw 'Unexpected existing security UIA evidence logs.' }
+    $proc=Start-Process -FilePath $winPS -ArgumentList @('-NoProfile','-NonInteractive','-STA','-File',('"' + $helper + '"'),'-RootHandle',([string]$root.ToInt64()),'-OwnerPid',([string]$owner),'-Action',$Kind) -NoNewWindow -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
     try {
-        if (!$proc.WaitForExit(25000)) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue;throw 'Owned inert UIA helper timed out.' }
+        if (!$proc.WaitForExit(25000)) {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            $null=$proc.WaitForExit(3000)
+            throw 'Owned inert UIA helper timed out.'
+        }
         if ($proc.ExitCode -ne 0) { throw "Owned inert UIA failed ($($proc.ExitCode))." }
-    } finally { $proc.Dispose() }
+    } finally {
+        foreach ($path in @($stdout,$stderr)) {
+            if (Test-Path -LiteralPath $path -PathType Leaf) {
+                Write-Host "Security UIA $([IO.Path]::GetFileName($path)):"
+                Get-Content -LiteralPath $path -TotalCount 40 | ForEach-Object { Write-Host $_.Substring(0,[Math]::Min(1024,$_.Length)) }
+            }
+        }
+        $proc.Dispose()
+    }
 }
 function Assert-LocalState([bool]$CheckAddress=$true) {
     if ($CheckAddress -and [ChromeRustQaWin32]::Address($root,$owner) -ne [string]$proof.page_url) {
