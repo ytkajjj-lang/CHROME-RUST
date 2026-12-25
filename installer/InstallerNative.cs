@@ -29,6 +29,8 @@ public static class InstallerQaNative
     [DllImport("user32.dll", EntryPoint="PostMessageW", ExactSpelling=true, SetLastError=true)]
     static extern bool PostMessage(IntPtr hwnd, uint msg, UIntPtr w, IntPtr l);
 
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
+
     public sealed class Control
     {
         public long Handle;
@@ -40,6 +42,7 @@ public static class InstallerQaNative
         public long Handle;
         public uint Owner;
         public string ClassName, Title;
+        public bool Visible;
         public Control[] Controls;
     }
     static bool Owned(IntPtr hwnd, uint owner)
@@ -80,21 +83,20 @@ public static class InstallerQaNative
         EnumWindows(delegate(IntPtr hwnd, IntPtr state) {
             uint owner;
             // Do not inspect foreign titles or child trees.
-            if (GetWindowThreadProcessId(hwnd, out owner) == 0 || !ids.Contains(owner) ||
-                !IsWindowVisible(hwnd)) return true;
+            if (GetWindowThreadProcessId(hwnd, out owner) == 0 || !ids.Contains(owner)) return true;
             if (!Owned(hwnd,owner)) return true;
             string cls = Class(hwnd);
             // Only standard Inno Wizard/progress and Win32 confirmation dialogs.
-            if (cls != "TWizardForm" && cls != "TUninstallProgressForm" && cls != "#32770")
-                return true;
+            bool visible = IsWindowVisible(hwnd);
+            bool recognized = cls == "TWizardForm" || cls == "TUninstallProgressForm" || cls == "#32770";
             List<Control> controls = new List<Control>();
-            EnumChildWindows(hwnd, delegate(IntPtr child, IntPtr unused) {
+            if (visible && recognized) EnumChildWindows(hwnd, delegate(IntPtr child, IntPtr unused) {
                 if (controls.Count >= 512) return false;
                 if (!Owned(child,owner) || !IsChild(hwnd,child) || !IsWindowVisible(child))
                     return true;
                 string c = Class(child);
                 bool read = ButtonClass(c) || c == "Static" || c == "Edit" ||
-                    c == "TEdit" || c == "TNewEdit" || c == "TPathEdit" || c == "TNewPathEdit" || c == "TNewPathEdit" ||
+                    c == "TEdit" || c == "TNewEdit" || c == "TPathEdit" || c == "TNewPathEdit" ||
                     c == "TNewStaticText" || c == "TStaticText" || c == "TMemo" ||
                     c == "TNewMemo" || c == "TRichEditViewer" || c == "TNewCheckBox" ||
                     c == "TCheckBox";
@@ -103,7 +105,7 @@ public static class InstallerQaNative
                 return true;
             },IntPtr.Zero);
             result.Add(new Window { Handle=hwnd.ToInt64(), Owner=owner, ClassName=cls,
-                Title=Caption(hwnd), Controls=controls.ToArray() });
+                Title=Caption(hwnd), Visible=visible, Controls=controls.ToArray() });
             return true;
         },IntPtr.Zero);
         return result.ToArray();
@@ -119,6 +121,7 @@ public static class InstallerQaNative
         // VCL's button handler may remain active throughout installation.
         // Post only once to the just-validated owned button; the next observed
         // wizard state proves delivery. Never retry a click on uncertainty.
+        SetForegroundWindow(root); // best effort on the disposable hosted test desktop
         if (!PostMessage(child,0x00F5,UIntPtr.Zero,IntPtr.Zero))
             throw new InvalidOperationException("Owned BM_CLICK could not be queued");
     }

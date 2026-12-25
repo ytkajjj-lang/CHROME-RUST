@@ -15,10 +15,39 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  setup:
-    name: Build and verify interactive Setup (Windows x64)
+  compile:
+    name: Build candidate Setup on preinstalled Inno runner
     runs-on: windows-2022
-    timeout-minutes: 30
+    timeout-minutes: 15
+    outputs:
+      artifact_id: ${{ steps.candidate.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile with preinstalled Inno Setup from verified beta.2 ZIP
+        shell: pwsh
+        run: |
+          .\installer\BUILD-SETUP.ps1 -Work "$env:RUNNER_TEMP/setup-build" -Output "$PWD/dist/setup"
+          $exe = Join-Path $PWD 'dist/setup/Chrome-Rust-CEF-0.1.0-beta.2-Setup-x64.exe'
+          $signature = Get-AuthenticodeSignature -FilePath $exe
+          Write-Host "Setup Authenticode: $($signature.Status)"
+      - name: CI transfer only - candidate NOT yet verified
+        id: candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: setup-ci-candidate-not-for-release-${{ github.run_attempt }}
+          path: |
+            dist/setup/Chrome-Rust-CEF-0.1.0-beta.2-Setup-x64.exe
+            dist/setup/SHA256-Setup.txt
+          if-no-files-found: error
+          compression-level: 0
+
+  setup:
+    name: Interactive wizard QA on the proven native Windows runner
+    needs: compile
+    runs-on: windows-latest
+    timeout-minutes: 15
     outputs:
       artifact_id: ${{ steps.setup_artifact.outputs.artifact-id }}
     steps:
@@ -28,18 +57,19 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Compile with preinstalled Inno Setup from verified beta.2 ZIP
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.compile.outputs.artifact_id }}
+          merge-multiple: true
+          path: dist/setup
+      - name: Verify candidate hash, install using real wizard, launch and uninstall
         shell: pwsh
         run: |
-          .\installer\BUILD-SETUP.ps1 -Work "$env:RUNNER_TEMP/setup-build" -Output "$PWD/dist/setup"
-          $exe = Join-Path $PWD 'dist/setup/Chrome-Rust-CEF-0.1.0-beta.2-Setup-x64.exe'
-          $signature = Get-AuthenticodeSignature -FilePath $exe
-          Write-Host "Setup Authenticode: $($signature.Status)"
-      - name: Install using the real wizard, verify installed bundle, launch and uninstall
-        shell: pwsh
-        run: |
-          $exe = Join-Path $PWD 'dist/setup/Chrome-Rust-CEF-0.1.0-beta.2-Setup-x64.exe'
-          .\installer\QA-SETUP.ps1 -Installer $exe -SmokeScript .\qa\smoke-windows.ps1 -AppName Chrome-Rust -ShortcutRelativePath 'Chrome-Rust beta.2.lnk'
+          $name='Chrome-Rust-CEF-0.1.0-beta.2-Setup-x64.exe'
+          $exe=Join-Path $PWD "dist/setup/$name"
+          $line=(Get-Content -LiteralPath 'dist/setup/SHA256-Setup.txt' -Raw).Trim()
+          if ($line -notmatch ('^([a-f0-9]{64})  ' + [regex]::Escape($name) + '$') -or (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $Matches[1]) { throw 'Candidate checksum mismatch' }
+          .\installer\QA-SETUP.ps1 -Installer $exe -SmokeScript .\qa\smoke-windows.ps1 -AppName Chrome-Rust -ShortcutRelativePath 'Chrome-Rust beta.2.lnk' -TimeoutSeconds 180
       - name: Upload the tested Setup EXE
         id: setup_artifact
         uses: actions/upload-artifact@v4
@@ -50,7 +80,6 @@ jobs:
             dist/setup/SHA256-Setup.txt
           if-no-files-found: error
           compression-level: 0
-
       - name: Save only installer and isolated browser QA reports
         if: always()
         uses: actions/upload-artifact@v4

@@ -3,7 +3,7 @@ param(
     [Parameter(Mandatory=$true)][string]$SmokeScript,
     [ValidateSet('Chrome-Rust','Chrome-Rust CEF')][string]$AppName = 'Chrome-Rust',
     [string]$ShortcutRelativePath = 'Chrome-Rust beta.2.lnk',
-    [int]$TimeoutSeconds = 600
+    [int]$TimeoutSeconds = 180
 )
 $ErrorActionPreference = 'Stop'
 # Intentional hard limit: disposable GitHub-hosted CI, never run this on a user's real PC.
@@ -80,6 +80,19 @@ function Owned-Windows($Tracking) {
     if ($ids.Count -eq 0) { return @() }
     return @([InstallerQaNative]::Snapshot($ids))
 }
+function Trace-Owned($Tracking, $Windows) {
+    $ids = @(Get-LiveOwned $Tracking)
+    $processes = @($ids | ForEach-Object {
+        $p = Get-Process -Id $_ -ErrorAction SilentlyContinue
+        if ($p) { "$($p.Id)/session$($p.SessionId)" }
+    })
+    $summary = @($Windows | ForEach-Object {
+        $window = $_
+        $controls = @($window.Controls | Where-Object { $_.ClassName -in @('Button','TButton','TNewButton','TNewPathEdit','TNewEdit') } | ForEach-Object { "$($_.ClassName):$($_.Text):$($_.Enabled)" })
+        "$($window.Owner):$($window.ClassName):$($window.Visible):$($window.Title) [$($controls -join '; ')]"
+    })
+    Write-Host "Owned test processes: $($processes -join ', '); owned windows: $($summary -join ' | ')"
+}
 function Timeout-Owned($Tracking) {
     # No unrelated process or image-name kill. Re-check creation time before each PID.
     foreach ($ownedId in (Get-LiveOwned $Tracking)) {
@@ -100,6 +113,7 @@ function Buttons($Window, [string]$Caption) {
 function Click-Owned($Window,[string]$Caption) {
     $found = @(Buttons $Window $Caption)
     if ($found.Count -ne 1) { throw "Missing or ambiguous owned button: $Caption" }
+    Write-Host "Clicking validated owned $($Window.ClassName) button: $Caption"
     [InstallerQaNative]::Click($Window,$found[0],$Caption)
 }
 function Fingerprint($Window) {
@@ -109,7 +123,7 @@ function Fingerprint($Window) {
 }
 function Destination-Visible($Window) {
     foreach ($control in $Window.Controls) {
-        if ($control.ClassName -in @('Edit','TEdit','TNewEdit','TPathEdit','TNewPathEdit','TNewPathEdit')) {
+        if ($control.ClassName -in @('Edit','TEdit','TNewEdit','TPathEdit','TNewPathEdit')) {
             if ($control.Text.TrimEnd('\') -eq $app.TrimEnd('\')) { return $true }
         }
         if ($control.ClassName -in @('TMemo','TNewMemo','TRichEditViewer') -and
@@ -125,16 +139,23 @@ function Root-ExitCode($Tracking) {
 function Drive-Installer($Tracking) {
     $deadline=(Get-Date).AddSeconds($TimeoutSeconds)
     $seenDestination=$false; $startedInstall=$false; $finished=$false
-    $lastActionFingerprint=''; $count=0
+    $lastActionFingerprint=''; $count=0; $lastTrace=[DateTime]::MinValue; $lastState=''; $lastChange=(Get-Date)
     while ((Get-Date) -lt $deadline) {
         $windows=@(Owned-Windows $Tracking)
-        $wizard=@($windows | Where-Object { $_.ClassName -eq 'TWizardForm' -and $_.Title -in @("Setup - $AppName","Setup - $AppName 0.1.0-beta.2") })
-        $unexpected=@($windows | Where-Object { $_.ClassName -eq '#32770' })
+        $state = (($windows | ForEach-Object { Fingerprint $_ }) -join '|')
+        if ($state -ne $lastState) { $lastState=$state; $lastChange=Get-Date; Trace-Owned $Tracking $windows; $lastTrace=Get-Date }
+        elseif (((Get-Date)-$lastTrace).TotalSeconds -ge 5) { Trace-Owned $Tracking $windows; $lastTrace=Get-Date }
+        $wizard=@($windows | Where-Object { $_.Visible -and $_.ClassName -eq 'TWizardForm' -and $_.Title -in @("Setup - $AppName","Setup - $AppName 0.1.0-beta.2") })
+        $unexpected=@($windows | Where-Object { $_.Visible -and $_.ClassName -eq '#32770' })
         if ($unexpected.Count -gt 0) { throw 'Unexpected installer modal dialog; refusing to interact.' }
         if ($wizard.Count -gt 1) { throw 'Ambiguous installer wizard.' }
+        if (!$startedInstall -and ((Get-Date)-$lastChange).TotalSeconds -gt 45) {
+            Timeout-Owned $Tracking
+            throw 'No interactive setup transition within 45 seconds. See owned window traces.'
+        }
         if ($wizard.Count -eq 1) {
             $w=$wizard[0]
-            if (Destination-Visible $w) { $seenDestination=$true }
+            if ((Destination-Visible $w) -and !$seenDestination) { $seenDestination=$true; Write-Host "Verified visible install destination: $app" }
             $fp=Fingerprint $w
             if ($fp -ne $lastActionFingerprint) {
                 if (!$startedInstall -and @(Buttons $w 'Install').Count -eq 1) {
@@ -169,14 +190,15 @@ function Modal-Text($Window) {
 }
 function Drive-Uninstaller($Tracking) {
     $deadline=(Get-Date).AddSeconds($TimeoutSeconds)
-    $confirmed=$false; $successDialog=$false
+    $confirmed=$false; $successDialog=$false; $lastTrace=[DateTime]::MinValue
     $knownNames=@($AppName, "$AppName 0.1.0-beta.2")
     $confirmText=@($knownNames | ForEach-Object {"Are you sure you want to completely remove $_ and all of its components?"})
     $successText=@($knownNames | ForEach-Object {"$_ was successfully removed from your computer."})
     $knownTitles=@($knownNames | ForEach-Object {"$_ Uninstall"})
     while ((Get-Date) -lt $deadline) {
         $windows=@(Owned-Windows $Tracking)
-        $modals=@($windows | Where-Object { $_.ClassName -eq '#32770' })
+        if (((Get-Date)-$lastTrace).TotalSeconds -ge 5) { Trace-Owned $Tracking $windows; $lastTrace=Get-Date }
+        $modals=@($windows | Where-Object { $_.Visible -and $_.ClassName -eq '#32770' })
         foreach ($w in $modals) {
             if ($w.Title -notin $knownTitles) { throw 'Unexpected uninstaller dialog title; no click.' }
             $message=Modal-Text $w
