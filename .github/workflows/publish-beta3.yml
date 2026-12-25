@@ -1,0 +1,145 @@
+name: Publish tested beta.3 release
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/publish-beta3.yml'
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    # One explicit main-only publication of immutable, fully-tested artifacts.
+    # This job does not rebuild or accept a different binary.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish-verified-beta.3]')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    env:
+      TESTED: 8febfbbcb95cdb6e829c2ce059901cb9a582a82b
+      VERIFIED_RUN: '51810535187'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the exact successful run, immutable artifact IDs and unchanged source
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == 'ytkajjj-lang/CHROME-RUST' ]]
+          [[ "$GITHUB_REF" == 'refs/heads/main' ]]
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$(git ls-remote origin refs/heads/main | cut -f1)" == "$GITHUB_SHA" ]]
+          git merge-base --is-ancestor "$TESTED" "$GITHUB_SHA"
+          [[ "$(git diff --name-only "$TESTED" "$GITHUB_SHA")" == '.github/workflows/publish-beta3.yml' ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$VERIFIED_RUN" > tested-run.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$VERIFIED_RUN/jobs?per_page=100" > tested-jobs.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$VERIFIED_RUN/artifacts?per_page=100" > tested-artifacts.json
+          python3 - <<'PY'
+          import json, os
+          run=json.load(open("tested-run.json"))
+          assert str(run["id"]) == os.environ["VERIFIED_RUN"]
+          assert run["head_sha"] == os.environ["TESTED"] and run["head_branch"] == "main" and run["event"] == "push"
+          assert run["status"] == "completed" and run["conclusion"] == "success"
+          jobs={j["id"]:j for j in json.load(open("tested-jobs.json"))["jobs"]}
+          for job in (160174276009,160174480645,160176029717,160177184647):
+              assert jobs[job]["status"] == "completed" and jobs[job]["conclusion"] == "success"
+          assets={a["id"]:a for a in json.load(open("tested-artifacts.json"))["artifacts"]}
+          expected={
+              17857668063:("Chrome-Rust-CEF-0.1.0-beta.3-windows-x64-1","sha256:b9071595a0da02e40a3c1e92f532b09b471ef2903a70f3633244a406df7f7b14"),
+              17858528322:("Chrome-Rust-CEF-beta3-Setup-x64-1","sha256:6d50bc45bfe037fbac04df19e44b2164132bb1d6bac5b4b754ab0e96a08632aa")
+          }
+          for aid,(name,digest) in expected.items():
+              a=assets[aid]
+              assert a["name"] == name and a["digest"] == digest and not a["expired"]
+          print("Exact prior Windows browser, media/download/session, and installed-Setup QA: SUCCESS")
+          PY
+      - name: Download exact verified portable artifact
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: 51810535187
+          artifact-ids: '17857668063'
+          merge-multiple: true
+          path: deliver
+      - name: Download exact verified Setup artifact
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: 51810535187
+          artifact-ids: '17858528322'
+          merge-multiple: true
+          path: setup
+      - name: Verify exact downloaded asset hashes
+        shell: bash
+        run: |
+          set -euo pipefail
+          zip=Chrome-Rust-CEF-0.1.0-beta.3-windows-x64.zip
+          exe=Chrome-Rust-CEF-0.1.0-beta.3-Setup-x64.exe
+          (
+            cd deliver
+            [[ -f "$zip" && -f SHA256SUMS.txt ]]
+            [[ "$(wc -l < SHA256SUMS.txt)" == 1 ]]
+            [[ "$(cut -c 67- SHA256SUMS.txt)" == "$zip" ]]
+            sha256sum --check SHA256SUMS.txt
+          )
+          (
+            cd setup
+            [[ -f "$exe" && -f SHA256-Setup.txt ]]
+            [[ "$(wc -l < SHA256-Setup.txt)" == 1 ]]
+            [[ "$(cat SHA256-Setup.txt)" == "8e87450b76beba672dc17be092c5ddaceeba98a000af05a9af14b3b73c2f82d1  $exe" ]]
+            sha256sum --check SHA256-Setup.txt
+          )
+      - name: Create new prerelease at tested main commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=v0.1.0-beta.3
+          [[ "$(git ls-remote origin refs/heads/main | cut -f1)" == "$GITHUB_SHA" ]]
+          git merge-base --is-ancestor "$TESTED" "$GITHUB_SHA"
+          [[ -z "$(git ls-remote --tags origin "refs/tags/$tag")" ]] || { echo "Tag $tag already exists, refuse overwrite"; exit 1; }
+          cat > release-notes.md <<'NOTES'
+          ## Установка
+          **Скачайте Chrome-Rust-CEF-0.1.0-beta.3-Setup-x64.exe** для Windows x64 10/11.
+          Обычный интерактивный per-user мастер, полный официальный CEF Chromium runtime внутри.
+          Edge WebView2 не нужен. Не запускайте с правами администратора. Установщик не подписан,
+          на чистой Windows могут потребоваться штатные MSVC Redistributable x64.
+          Portable ZIP остаётся альтернативой; распаковывайте его полностью. SHA256 каждого пакета рядом.
+          
+          ## Что изменилось
+          Исходники разделены на 48 Rust-модулей и доменные директории в одном main.
+          Улучшены DPI/адаптивные native controls, доступность, вкладки, заполнение закладок,
+          восстановление сессии, native progress/acknowledgement загрузок и idle UI.
+          Фоновые вкладки не приостанавливаются принудительно; неизвестное media-состояние
+          не считается тишиной. Профиль и пользовательские данные отдельно от программы.
+          
+          ## Реальные проверки Windows
+          [CI 51810535187](https://github.com/ytkajjj-lang/CHROME-RUST/actions/runs/51810535187):
+          58/58 Rust, 17/17 loopback fixture, 5/5 layout tests, Clippy и форматирование; native
+          build CEF, реальный запуск/JS, 7/7 controls, 6/6 CEF download (16 MiB, pause/resume/cancel,
+          SHA256), 6/6 session restart, 7/7 local media (trusted WAV, switching tabs, minimize,
+          download concurrently), committed autosave/normal exit. Отдельно реальная интерактивная
+          установка, запуск установленного браузера и удаление с сохранением тестовых profile/downloads.
+          
+          Один CI runner, локальный PCM timeline: во всех трёх фазах переключение/загрузка/минимизация
+          +3.19 секунды, 0 зафиксированных buffering events. Измеренное private memory тестового
+          дерева процессов: около 121 MiB idle, 145 MiB playback, 166 MiB при concurrent download.
+          Summed working set может считать общие страницы несколько раз; это не измерение на вашем ПК.
+          
+          Не заявляются тесты YouTube, физического звукового выхода, FPS/RAM на конкретном ПК,
+          защищённых кодеков/DRM или длительного игрового idle. Это beta, не стабильная версия.
+          NOTES
+          # Create only a new immutable tag at the source that actually passed QA.
+          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$tag" -f "sha=$TESTED" >/dev/null
+          gh release create "$tag" --verify-tag --prerelease --latest=false \
+            --title "Chrome-Rust $tag (CEF beta)" --notes-file release-notes.md \
+            setup/Chrome-Rust-CEF-0.1.0-beta.3-Setup-x64.exe setup/SHA256-Setup.txt \
+            deliver/Chrome-Rust-CEF-0.1.0-beta.3-windows-x64.zip deliver/SHA256SUMS.txt
