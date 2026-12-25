@@ -1,0 +1,200 @@
+name: Publish exact tested beta.4 (x64 and x86)
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/publish-beta4.yml'
+permissions:
+  contents: read
+concurrency:
+  group: publish-verified-beta4
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish-verified-beta.4]')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    env:
+      TESTED: 6047be3945b21d6d9b1f495fe2ecc282be22e2ac
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Confirm exact tested source and immutable artifacts in both completed CI runs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == 'ytkajjj-lang/CHROME-RUST' ]]
+          [[ "$GITHUB_REF" == 'refs/heads/main' && "$GITHUB_EVENT_NAME" == 'push' ]]
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$(git ls-remote origin refs/heads/main | cut -f1)" == "$GITHUB_SHA" ]]
+          git merge-base --is-ancestor "$TESTED" "$GITHUB_SHA"
+          [[ "$(git diff --name-status "$TESTED" "$GITHUB_SHA")" == $'A\t.github/workflows/publish-beta4.yml' ]]
+          p="$RUNNER_TEMP/cef-beta4-proof"
+          mkdir -p "$p"
+          cat > "$p/proof.json" <<'PROOF'
+          {"architectures":{"x64":{"artifacts":{"portable":{"artifact_digest":"sha256:b2bd95b53d0373d43c73ee81fb874b8bcde9a771a0677ad5f39743baf67645a0","artifact_id":17861833375,"artifact_size":201290005,"file":"Chrome-Rust-CEF-0.1.0-beta.4-windows-x64.zip","inner_sha256":"48f77d9d821313726dbbf2a25de6d3c7e20085aed28e2b2bc343d1ac1d4d586f","name":"Chrome-Rust-CEF-0.1.0-beta.4-windows-x64-1","sidecar":"SHA256SUMS-x64.txt"},"setup":{"artifact_digest":"sha256:c732d7e2893c3bdb514bdcb33226216038adf659cec8f8400bb7d3eb307a40da","artifact_id":17862418614,"artifact_size":144143810,"file":"Chrome-Rust-CEF-0.1.0-beta.4-Setup-x64.exe","inner_sha256":"9f1c53c23477b6835f4600c16ec6046abdcf441c96b844972c499e3cdee9dc47","name":"Chrome-Rust-CEF-beta4-Setup-x64-1","sidecar":"SHA256-Setup-x64.txt"}},"jobs":[{"id":160207854073,"name":"\u041b\u043e\u0433\u0438\u043a\u0430 \u0438 \u043f\u0440\u043e\u0432\u0435\u0440\u043a\u0430 Windows API (\u0431\u0435\u0437 \u043b\u0438\u043d\u043a\u043e\u0432\u043a\u0438)"},{"id":160211424466,"name":"Build candidate Setup from tested beta.4 native ZIP"},{"id":160212596505,"name":"Verify genuine interactive beta.4 Setup EXE"},{"id":160208123601,"name":"\u041d\u0430\u0442\u0438\u0432\u043d\u0430\u044f \u0441\u0431\u043e\u0440\u043a\u0430 CEF Windows x64 \u0438 smoke"}],"proof":{"downloads":6,"extended":8,"fixture":25,"history":8,"layout":8,"manual_update":"NO_NEW_BETA","media":8,"package_pe":10,"restart":6,"rust":112,"rust_ignored":1,"security":8,"settings":5,"startup_update":"NO_NEW_BETA","video":"PASS"},"run_attempt":1,"run_id":51821053407,"workflow_path":".github/workflows/ci.yml"},"x86":{"artifacts":{"portable":{"artifact_digest":"sha256:2fccce3af410d6f24bc8ac82b642fe72b59d6141d6df2155d339ab237573a547","artifact_id":17862162447,"artifact_size":178218406,"file":"Chrome-Rust-CEF-0.1.0-beta.4-windows-x86.zip","inner_sha256":"8c97d927f7c1a29d35e1440fdbf09257a7dda00d5ca54613d6912f76f9b59993","name":"Chrome-Rust-CEF-0.1.0-beta.4-windows-x86-1","sidecar":"SHA256SUMS-x86.txt"},"setup":{"artifact_digest":"sha256:5776f1dd5f0de55b819ac41c730b2f518678d214288ba85c679e22592ead01b7","artifact_id":17862641597,"artifact_size":130927244,"file":"Chrome-Rust-CEF-0.1.0-beta.4-Setup-x86.exe","inner_sha256":"e0dbd9257885ae85bc43cc3d84821b3fecc740aa24515e0d4ee69a0499468a6e","name":"Chrome-Rust-CEF-beta4-Setup-x86-1","sidecar":"SHA256-Setup-x86.txt"}},"jobs":[{"id":160208328262,"name":"\u041b\u043e\u0433\u0438\u043a\u0430 \u0438 \u043f\u0440\u043e\u0432\u0435\u0440\u043a\u0430 Windows API (\u0431\u0435\u0437 \u043b\u0438\u043d\u043a\u043e\u0432\u043a\u0438)"},{"id":160210732383,"name":"Build candidate Setup from tested beta.4 native ZIP"},{"id":160211392402,"name":"Verify genuine interactive beta.4 Setup EXE"},{"id":160208625588,"name":"Native CEF Windows x86 build and WOW64 smoke"}],"proof":{"downloads":6,"extended":8,"fixture":25,"history":8,"layout":8,"manual_update":"NO_NEW_BETA","media":8,"package_pe":10,"restart":6,"rust":112,"rust_ignored":1,"security":8,"settings":5,"startup_update":"NO_NEW_BETA","video":"PASS"},"run_attempt":1,"run_id":51821053442,"workflow_path":".github/workflows/ci-x86.yml"}},"repository":"ytkajjj-lang/CHROME-RUST","tag":"v0.1.0-beta.4","tested_sha":"6047be3945b21d6d9b1f495fe2ecc282be22e2ac"}
+          PROOF
+          for arch in x64 x86; do
+            run="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["architectures"][sys.argv[2]]["run_id"])' "$p/proof.json" "$arch")"
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" > "$p/$arch-run.json"
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" > "$p/$arch-jobs.json"
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?per_page=100" > "$p/$arch-artifacts.json"
+          done
+          python3 - "$p" <<'PYVERIFY'
+          import json, os, sys
+          from pathlib import Path
+          p=Path(sys.argv[1])
+          proof=json.loads((p/"proof.json").read_text())
+          def check(c,msg):
+              if not c: raise SystemExit(msg)
+          check(proof["tested_sha"]==os.environ["TESTED"] and proof["repository"]==os.environ["GITHUB_REPOSITORY"],"source/repo mismatch")
+          for arch,d in proof["architectures"].items():
+              run=json.loads((p/f"{arch}-run.json").read_text())
+              check(run["id"]==d["run_id"] and run["run_attempt"]==d["run_attempt"],f"{arch} run/attempt mismatch")
+              check(run["head_sha"]==proof["tested_sha"] and run["head_branch"]=="main" and run["event"]=="push",f"{arch} source/branch/event mismatch")
+              check(run["path"]==d["workflow_path"] and run["status"]=="completed" and run["conclusion"]=="success",f"{arch} workflow not successful")
+              data=json.loads((p/f"{arch}-jobs.json").read_text())
+              check(data["total_count"]==len(data["jobs"]),f"{arch} truncated job listing")
+              jobs={j["id"]:j for j in data["jobs"]}
+              for expected in d["jobs"]:
+                  j=jobs[expected["id"]]
+                  check(j["name"]==expected["name"] and j["run_id"]==d["run_id"] and j["run_attempt"]==d["run_attempt"] and j["head_sha"]==proof["tested_sha"] and j["status"]=="completed" and j["conclusion"]=="success",f"{arch} required job not successful")
+              data=json.loads((p/f"{arch}-artifacts.json").read_text())
+              check(data["total_count"]==len(data["artifacts"]),f"{arch} truncated artifacts")
+              artifacts={a["id"]:a for a in data["artifacts"]}
+              for a in d["artifacts"].values():
+                  actual=artifacts[a["artifact_id"]]; source=actual["workflow_run"]
+                  check(actual["name"]==a["name"] and actual["digest"]==a["artifact_digest"] and actual["size_in_bytes"]==a["artifact_size"] and not actual["expired"],f"{arch} immutable artifact mismatch")
+                  check(source["id"]==d["run_id"] and source["head_sha"]==proof["tested_sha"] and source["head_branch"]=="main",f"{arch} artifact/run source mismatch")
+          print("Both exact completed Windows runs, jobs, and verified artifact server digests passed.")
+          PYVERIFY
+      - name: Download exact verified x64 portable
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: 51821053407
+          artifact-ids: '17861833375'
+          merge-multiple: true
+          path: deliver/x64/portable
+      - name: Download exact verified x64 setup
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: 51821053407
+          artifact-ids: '17862418614'
+          merge-multiple: true
+          path: deliver/x64/setup
+      - name: Download exact verified x86 portable
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: 51821053442
+          artifact-ids: '17862162447'
+          merge-multiple: true
+          path: deliver/x86/portable
+      - name: Download exact verified x86 setup
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: 51821053442
+          artifact-ids: '17862641597'
+          merge-multiple: true
+          path: deliver/x86/setup
+      - name: Verify the exact inner sidecars and actual asset bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/cef-beta4-proof/proof.json" <<'PYHASH'
+          import hashlib, json, pathlib, sys
+          proof=json.load(open(sys.argv[1]))
+          for arch,d in proof["architectures"].items():
+              for kind,a in d["artifacts"].items():
+                  root=pathlib.Path("deliver")/arch/kind
+                  entries={p.name:p for p in root.iterdir()}
+                  if set(entries)!={a["file"],a["sidecar"]} or any(not p.is_file() or p.is_symlink() for p in entries.values()):
+                      raise SystemExit("Unexpected artifact contents")
+                  expected=(a["inner_sha256"]+"  "+a["file"]+"\n").encode("ascii")
+                  if entries[a["sidecar"]].read_bytes()!=expected:
+                      raise SystemExit("Exact inner SHA sidecar mismatch")
+                  with entries[a["file"]].open("rb") as f:
+                      if hashlib.file_digest(f,"sha256").hexdigest()!=a["inner_sha256"]:
+                          raise SystemExit("Exact inner asset digest mismatch")
+                  print(a["file"],"SHA256 OK")
+          PYHASH
+      - name: Publish new prerelease at tested main SHA only
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=v0.1.0-beta.4
+          p="$RUNNER_TEMP/cef-beta4-proof"
+          [[ "$GITHUB_REPOSITORY" == 'ytkajjj-lang/CHROME-RUST' && "$GITHUB_REF" == 'refs/heads/main' ]]
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$(git ls-remote origin refs/heads/main | cut -f1)" == "$GITHUB_SHA" ]]
+          git merge-base --is-ancestor "$TESTED" "$GITHUB_SHA"
+          [[ "$(git diff --name-status "$TESTED" "$GITHUB_SHA")" == $'A\t.github/workflows/publish-beta4.yml' ]]
+          existing="$(git ls-remote --tags origin "refs/tags/$tag")"
+          [[ -z "$existing" ]] || { echo "Tag exists; refuse overwrite"; exit 1; }
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > "$p/existing-release.json" 2> "$p/release-check.err"; then
+            echo "Release exists; refuse overwrite"; exit 1
+          else
+            grep -Fxq 'gh: Not Found (HTTP 404)' "$p/release-check.err" || { echo "Release absence not confirmed"; exit 1; }
+          fi
+          cat > "$p/release-notes.md" <<'NOTES'
+          ## Установка
+          Выберите **Setup-x64.exe** для Windows x64 или **Setup-x86.exe** для x86. Это интерактивный мастер для текущего пользователя, CEF Chromium внутри; Edge WebView2 не нужен. Установщики не подписаны, не отключайте защиту Windows. Portable ZIP остаётся альтернативой; распаковывайте полностью. Контрольные суммы отдельных архитектур опубликованы рядом.
+
+          ## Изменения beta.4
+          Оригинальная офлайн-страница новой вкладки, фирменная иконка и векторные элементы native Win32 интерфейса (не собственный шейдерный рендерер). Добавлены настройки, добровольная локальная история и явная проверка официальных релизов. Проверка при запуске выключена по умолчанию; приложение не скачивает и не устанавливает обновление автоматически. Защита навигации ограничивает локальные файловые пути и неподдерживаемые схемы; это не гарантия против любого вредоносного сайта.
+
+          ## Проверки точного коммита
+          Исходники: `6047be3945b21d6d9b1f495fe2ecc282be22e2ac`. Оба CI завершились успешно, опубликованы их неизменённые проверенные артефакты. На x86 проверялся запуск WOW64 на Windows x64, а не физическая 32-битная машина.
+          - **x64**, [CI 51821053407](https://github.com/ytkajjj-lang/CHROME-RUST/actions/runs/51821053407): Rust 112 прошли / 1 пропущен, fixtures 25/25, package/PE 10/10, layout 8/8; вкладки 8/8, загрузки 6/6, restart 6/6, media 8/8, история 8/8, настройки 5/5, защитная навигация 8/8. VP9: PASS; ручная проверка обновлений: NO_NEW_BETA; стартовая: NO_NEW_BETA.
+          - **x86**, [CI 51821053442](https://github.com/ytkajjj-lang/CHROME-RUST/actions/runs/51821053442): Rust 112 прошли / 1 пропущен, fixtures 25/25, package/PE 10/10, layout 8/8; вкладки 8/8, загрузки 6/6, restart 6/6, media 8/8, история 8/8, настройки 5/5, защитная навигация 8/8. VP9: PASS; ручная проверка обновлений: NO_NEW_BETA; стартовая: NO_NEW_BETA.
+          Обе архитектуры: нативная сборка CEF, интерактивная установка, запуск установленного браузера и удаление с сохранением изолированных профиля/загрузок. Ручная и разрешённая стартовая проверки официальных релизов сообщили, что более новой проверенной beta нет.
+          На обеих архитектурах два оригинальных локальных немых VP9 720p30 потока прошли реальную смену видео: каждый +3,067 с, прирост счётчика представленных кадров 92, пропущенных 0 за наблюдённый интервал. Активный аппаратный/программный декодер CEF неизвестен. Синтетический PCM: примерно +25,5 с в каждой фазе другая вкладка/параллельная загрузка/свёрнутое окно, 0 зарегистрированных событий буферизации, SHA256 файла 32 МиБ подтверждён.
+          На одном x64 CI runner private memory дерева тестовых процессов при параллельной загрузке: beta.4 148,7–151,6 МиБ, beta.3 149,2–150,7 МиБ; в простое beta.4 примерно +10 МиБ. Вывод об общем снижении CPU/RAM не подтверждён. Launch-relative timings JSON не используются из-за ошибки преобразования времени PowerShell.
+
+          Синтетические локальные тесты и отдельные CI измерения не подтверждают фактический YouTube, аппаратный декодер, физический звук, FPS/RAM/CPU на GTX 1050 Ti или другом ПК, DRM, проверку любых вредоносных сайтов и полную ручную визуальную приёмку. Это предварительная beta.
+          NOTES
+          # The API creates a *new* immutable tag or fails; never moves a tag.
+          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$tag" -f "sha=$TESTED" >/dev/null
+          [[ "$(git ls-remote --tags origin "refs/tags/$tag" | cut -f1)" == "$TESTED" ]]
+          gh release create "$tag" --verify-tag --prerelease --latest=false \
+            --title "Chrome-Rust $tag (CEF beta)" --notes-file "$p/release-notes.md" \
+            deliver/x64/portable/Chrome-Rust-CEF-0.1.0-beta.4-windows-x64.zip deliver/x64/portable/SHA256SUMS-x64.txt deliver/x64/setup/Chrome-Rust-CEF-0.1.0-beta.4-Setup-x64.exe deliver/x64/setup/SHA256-Setup-x64.txt deliver/x86/portable/Chrome-Rust-CEF-0.1.0-beta.4-windows-x86.zip deliver/x86/portable/SHA256SUMS-x86.txt deliver/x86/setup/Chrome-Rust-CEF-0.1.0-beta.4-Setup-x86.exe deliver/x86/setup/SHA256-Setup-x86.txt
+          # Read back the published release. A failure here never retries a write.
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > "$p/published.json"
+          python3 - "$p/proof.json" "$p/published.json" <<'PYRELEASE'
+          import hashlib, json, pathlib, sys
+          proof=json.load(open(sys.argv[1])); release=json.load(open(sys.argv[2]))
+          if release["tag_name"]!=proof["tag"] or not release["prerelease"] or release["draft"]:
+              raise SystemExit("Published release identity mismatch; do not retry writes")
+          expected={}
+          for arch,d in proof["architectures"].items():
+              for kind,a in d["artifacts"].items():
+                  directory=pathlib.Path("deliver")/arch/kind
+                  expected[a["file"]]=(a["inner_sha256"],(directory/a["file"]).stat().st_size)
+                  b=(directory/a["sidecar"]).read_bytes()
+                  expected[a["sidecar"]]=(hashlib.sha256(b).hexdigest(),len(b))
+          actual={a["name"]:a for a in release["assets"]}
+          if set(actual)!=set(expected):
+              raise SystemExit("Published asset names mismatch; do not retry writes")
+          for name,(sha,size) in expected.items():
+              a=actual[name]
+              if a["state"]!="uploaded" or a["digest"]!="sha256:"+sha or a["size"]!=size:
+                  raise SystemExit("Published asset digest/size mismatch; inspect result, do not retry writes")
+          print("Verified published prerelease and all eight assets.")
+          PYRELEASE
