@@ -167,6 +167,109 @@ pub(super) unsafe extern "system" fn window_proc(
         };
         match msg {
             WM_CREATE => 0,
+            WM_NCCALCSIZE if l != 0 && !state.full.get() && IsIconic(hwnd) == 0 => {
+                // RECT is the first member for both NCCALCSIZE forms. Let the
+                // OS calculate the genuine thick frame and maximize work area,
+                // then reclaim only the former title caption in that rectangle.
+                let proposed = *(l as *const RECT);
+                DefWindowProcW(hwnd, msg, w, l);
+                let client = &mut *(l as *mut RECT);
+                let border = (proposed.bottom - client.bottom).max(0);
+                let work_top = if IsZoomed(hwnd) != 0 {
+                    let mut info = MonitorInfo {
+                        size: mem::size_of::<MonitorInfo>() as u32,
+                        monitor: RECT::default(),
+                        work: RECT::default(),
+                        flags: 0,
+                    };
+                    if GetMonitorInfoW(MonitorFromRect(&proposed, 2), &mut info) != 0 {
+                        Some(info.work.top)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                client.top =
+                    layout::reclaimed_caption_top(proposed.top, client.top, border, work_top);
+                // Discard any native valid-rectangle flags: new client origin
+                // requires repaint rather than a stale caption pixel copy.
+                0
+            }
+            WM_NCHITTEST if !state.full.get() => {
+                let mut p = Point {
+                    x: (l as i16) as i32,
+                    y: ((l >> 16) as i16) as i32,
+                };
+                let screen = p;
+                let client = rect(hwnd);
+                let converted = ScreenToClient(hwnd, &mut p) != 0;
+                if converted && p.x >= 0 && p.y >= 0 && p.x < client.right && p.y < client.bottom {
+                    // Win32 can re-enter during a native tab relayout. Never
+                    // turn an unavailable interactive geometry into a drag.
+                    let Ok(tabs) = state.tabs.try_borrow() else {
+                        return HTCLIENT;
+                    };
+                    let active = tabs
+                        .iter()
+                        .position(|t| Some(t.id) == state.active.get())
+                        .unwrap_or(0);
+                    if layout::caption_drag_point(
+                        client.right,
+                        client.bottom,
+                        state.dpi.get(),
+                        tabs.len(),
+                        active,
+                        p.x,
+                        p.y,
+                    ) {
+                        HTCAPTION
+                    } else {
+                        HTCLIENT
+                    }
+                } else {
+                    // Genuine nonclient frame: prefer the native edge/corner
+                    // result. If it still identifies a removed caption region,
+                    // classify only a point INSIDE the actual outer HWND and
+                    // OUTSIDE the real client. Maximized windows never resize.
+                    let native = DefWindowProcW(hwnd, msg, w, l);
+                    if (10..=17).contains(&native) || !converted || IsZoomed(hwnd) != 0 {
+                        return native;
+                    }
+                    let mut outer = RECT::default();
+                    if windows::Win32::UI::WindowsAndMessaging::GetWindowRect(
+                        HWND(hwnd),
+                        &mut outer,
+                    )
+                    .is_ok()
+                        && screen.x >= outer.left
+                        && screen.x < outer.right
+                        && screen.y >= outer.top
+                        && screen.y < outer.bottom
+                        && let Some(edge) = layout::resize_edge(
+                            client.right,
+                            client.bottom,
+                            p.x,
+                            p.y,
+                            state.scale(12),
+                        )
+                    {
+                        use layout::ResizeEdge::*;
+                        match edge {
+                            Left => 10,
+                            Right => 11,
+                            Top => 12,
+                            TopLeft => 13,
+                            TopRight => 14,
+                            Bottom => 15,
+                            BottomLeft => 16,
+                            BottomRight => 17,
+                        }
+                    } else {
+                        native
+                    }
+                }
+            }
             WM_SYSCOMMAND if w & 0xfff0 == SETTINGS_MENU_COMMAND => {
                 state.emit(Command::ToggleSettings);
                 0
@@ -276,6 +379,21 @@ pub(super) unsafe extern "system" fn window_proc(
                         Panel::Settings => Command::ToggleSettings,
                         _ => Command::ToggleDownloads,
                     });
+                } else if code == 0
+                    && !state.full.get()
+                    && matches!(id, ID_WINDOW_MIN | ID_WINDOW_MAX | ID_WINDOW_CLOSE)
+                    && !state.h(id).is_null()
+                    && l as Handle == state.h(id)
+                {
+                    let command = match id {
+                        ID_WINDOW_MIN => SC_MINIMIZE,
+                        ID_WINDOW_MAX if IsZoomed(hwnd) != 0 => SC_RESTORE,
+                        ID_WINDOW_MAX => SC_MAXIMIZE,
+                        _ => SC_CLOSE,
+                    };
+                    // Ordinary system transition; SC_CLOSE still enters the
+                    // existing WM_CLOSE/app consent and clean shutdown path.
+                    PostMessageW(hwnd, WM_SYSCOMMAND, command, 0);
                 } else if code == 0 && state.settings_category_click(id) {
                     // A native section switch changes layout only.
                 } else if code == 0 {
@@ -297,7 +415,16 @@ pub(super) unsafe extern "system" fn window_proc(
             WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => {
                 let dc = w as Handle;
                 let palette = state.palette.get();
-                SetTextColor(dc, palette.text().colorref());
+                let child = l as Handle;
+                let subdued = msg == WM_CTLCOLORSTATIC && state.settings_secondary_static(child);
+                SetTextColor(
+                    dc,
+                    if subdued {
+                        palette.secondary().colorref()
+                    } else {
+                        palette.text().colorref()
+                    },
+                );
                 SetBkColor(
                     dc,
                     if msg == WM_CTLCOLOREDIT {

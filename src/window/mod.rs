@@ -34,6 +34,9 @@ use crate::{
 use ffi::*;
 use messages::{child_proc, container_proc, window_proc};
 
+const ID_WINDOW_MIN: usize = 7;
+const ID_WINDOW_MAX: usize = 8;
+const ID_WINDOW_CLOSE: usize = 9;
 const ID_EDIT: usize = 10;
 const ID_STATUS: usize = 11;
 const ID_BACK: usize = 12;
@@ -119,6 +122,8 @@ struct State {
     setting_address: Cell<bool>,
     dpi: Cell<u32>,
     font: Cell<Handle>,
+    heading_font: Cell<Handle>,
+    settings_text_measures: RefCell<BTreeMap<usize, settings::TextMeasurement>>,
     icon_small: Cell<Handle>,
     icon_large: Cell<Handle>,
     hover: Cell<Handle>,
@@ -216,6 +221,8 @@ impl Window {
                 setting_address: Cell::new(false),
                 dpi: Cell::new(96),
                 font: Cell::new(NULL),
+                heading_font: Cell::new(NULL),
+                settings_text_measures: RefCell::new(BTreeMap::new()),
                 icon_small: Cell::new(NULL),
                 icon_large: Cell::new(NULL),
                 hover: Cell::new(NULL),
@@ -403,6 +410,7 @@ impl Drop for Window {
                 self.state.bg.get(),
                 self.state.button_bg.get(),
                 self.state.font.get(),
+                self.state.heading_font.get(),
             ] {
                 if !h.is_null() {
                     DeleteObject(h);

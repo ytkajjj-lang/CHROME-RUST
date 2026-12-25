@@ -108,7 +108,7 @@ impl State {
                 .any(|r| r.controls.contains(&hwnd))
     }
     pub(super) fn panel_page(&self, down: bool) {
-        let line = self.scale(27);
+        let line = self.scale(32);
         let heights: Vec<_> = if self.panel.get() == Panel::Settings {
             self.settings_heights()
         } else {
@@ -117,9 +117,9 @@ impl State {
                 .iter()
                 .map(|r| {
                     if r.controls.len() > 1 {
-                        line * 2 + self.scale(3)
+                        line * 2 + self.scale(4)
                     } else {
-                        line + self.scale(3)
+                        line + self.scale(4)
                     }
                 })
                 .collect()
@@ -153,6 +153,9 @@ impl State {
                 ID_TAB_PREV,
                 ID_TAB_NEXT,
                 ID_NEW,
+                ID_WINDOW_MIN,
+                ID_WINDOW_MAX,
+                ID_WINDOW_CLOSE,
                 ID_BACK,
                 ID_FORWARD,
                 ID_REFRESH,

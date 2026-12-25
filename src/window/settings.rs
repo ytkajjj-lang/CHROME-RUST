@@ -71,6 +71,16 @@ const CATEGORIES: [(usize, SettingsSection, &str); 4] = [
     (ID_CATEGORY_PRIVACY, SettingsSection::Privacy, "Защита"),
 ];
 
+/// Native text height keyed by the exact text, available device pixels, DPI
+/// and selected owned font; a hover/resize callback with unchanged geometry
+/// never remeasures the row or allocates another HFONT.
+pub(super) struct TextMeasurement {
+    text: String,
+    width: i32,
+    dpi: u32,
+    font: Handle,
+    pixels: i32,
+}
 #[derive(Clone, Copy)]
 enum Row {
     Button(usize),
@@ -162,8 +172,39 @@ fn settings_ids() -> impl Iterator<Item = usize> {
     .into_iter()
     .chain(ID_CATEGORY_UPDATES..=ID_SECURITY_HELP)
 }
-pub(super) fn button_role(id: usize) -> bool {
-    matches!(id,ID_SETTINGS_CHECK|ID_SETTINGS_AUTO|ID_SETTINGS_RELEASE|ID_SETTINGS_GPU|ID_CATEGORY_UPDATES..=ID_CATEGORY_PRIVACY|ID_SEARCH_YANDEX|ID_SEARCH_GOOGLE|ID_SEARCH_DDG|ID_SEARCH_APPLY|ID_THEME_DARK..=ID_THEME_EXPORT|ID_SECURITY_PAGE..=ID_SECURITY_DEVTOOLS)
+pub(super) fn button_role(id: usize) -> Option<visual::Role> {
+    use visual::Role;
+    Some(match id {
+        ID_CATEGORY_UPDATES..=ID_CATEGORY_PRIVACY => Role::PanelCategory,
+        ID_SETTINGS_CHECK | ID_SEARCH_APPLY | ID_THEME_APPLY => Role::PanelPrimary,
+        ID_THEME_DARK | ID_THEME_LIGHT | ID_THEME_PREVIEW | ID_THEME_CANCEL | ID_THEME_IMPORT
+        | ID_THEME_EXPORT | ID_SEARCH_YANDEX | ID_SEARCH_GOOGLE => Role::PanelAction,
+        ID_SETTINGS_AUTO
+        | ID_SETTINGS_RELEASE
+        | ID_SETTINGS_GPU
+        | ID_SEARCH_DDG
+        | ID_SECURITY_PAGE..=ID_SECURITY_DEVTOOLS => Role::PanelLabel,
+        _ => return None,
+    })
+}
+pub(super) fn heading(id: usize) -> bool {
+    matches!(
+        id,
+        ID_SETTINGS_UPDATES | ID_SETTINGS_RESOURCES | ID_SEARCH_HOST | ID_SEARCH_CUSTOM_LABEL
+    )
+}
+pub(super) fn secondary_static(id: usize) -> bool {
+    matches!(
+        id,
+        ID_SETTINGS_STATUS
+            | ID_SETTINGS_BALANCED
+            | ID_SETTINGS_GAMING
+            | ID_SETTINGS_LOW_MEMORY
+            | ID_SEARCH_HELP
+            | ID_THEME_HELP
+            | ID_SECURITY_INFO
+            | ID_SECURITY_HELP
+    )
 }
 
 impl State {
@@ -397,24 +438,24 @@ impl State {
     // Categories are pinned in ordinary windows. At unusually short/high-DPI
     // sizes they are part of the scrollable list so every row remains reachable.
     fn fixed_categories(&self, view: RECT) -> bool {
-        view.bottom - view.top >= self.scale(182)
+        view.bottom - view.top >= self.scale(216)
     }
     pub(super) fn settings_rows_top(&self) -> i32 {
         if self.fixed_categories(self.viewport()) {
-            self.scale(40) + 2 * self.scale(34)
+            self.scale(48) + 2 * self.scale(36) + self.scale(8)
         } else {
-            self.scale(40)
+            self.scale(48)
         }
     }
     fn fixed_theme_actions(&self, view: RECT) -> bool {
         self.settings_section.get() == SettingsSection::Appearance
-            && view.bottom - view.top >= self.scale(350)
+            && view.bottom - view.top >= self.scale(376)
     }
     fn theme_footer_height(&self, view: RECT) -> i32 {
         if self.fixed_theme_actions(view) {
-            2 * self.scale(34) + self.scale(38)
+            2 * self.scale(36) + self.scale(40) + 2 * self.scale(8)
         } else {
-            0
+            self.scale(8)
         }
     }
     pub(super) fn settings_scroll_room(&self) -> i32 {
@@ -449,20 +490,107 @@ impl State {
             .map(|id| self.h(id))
             .collect()
     }
-    fn row_height(&self, row: Row, width: i32, room: i32) -> i32 {
-        let dip = match row {
-            Row::Text(id, max) => {
-                layout::wrapped_text_dip(&get_text(self.h(id)), width, self.dpi.get(), max)
+    fn text_metrics(&self, id: usize, width: i32, max_dip: i32) -> i32 {
+        use windows::Win32::Graphics::Gdi::{GetDC, ReleaseDC};
+        let text = get_text(self.h(id));
+        let dpi = self.dpi.get();
+        let font = self.font_for_control(id);
+        if let Some(pixels) = self
+            .settings_text_measures
+            .borrow()
+            .get(&id)
+            .filter(|m| m.width == width && m.dpi == dpi && m.font == font && m.text == text)
+            .map(|m| m.pixels)
+        {
+            return pixels;
+        }
+        let hwnd = HWND(self.hwnd.get());
+        let mut pixels = 0;
+        if width > 0 && !hwnd.0.is_null() {
+            unsafe {
+                let dc = GetDC(Some(hwnd));
+                if !dc.0.is_null() {
+                    let saved = SaveDC(dc.0);
+                    if saved != 0 {
+                        SelectObject(dc.0, font);
+                        let mut rect = RECT {
+                            left: 0,
+                            top: 0,
+                            right: width,
+                            bottom: 0,
+                        };
+                        let mut wide_text = wide(&text);
+                        // Same native body/heading font and wrapping flags as
+                        // the static text control, not a char-count guess.
+                        pixels = DrawTextW(
+                            dc.0,
+                            wide_text.as_mut_ptr(),
+                            -1,
+                            &mut rect,
+                            0x400 | 0x10 | 0x800,
+                        );
+                        RestoreDC(dc.0, saved);
+                    }
+                    ReleaseDC(Some(hwnd), dc);
+                }
             }
-            Row::Button(_) => 34,
-            Row::Pair(..) => 30,
-            Row::Edit(_) | Row::Color(..) => 30,
-        };
-        self.scale(dip + 4).min(room.max(self.scale(1)))
+        }
+        if pixels <= 0 {
+            pixels = self.scale(layout::wrapped_text_dip(&text, width, dpi, max_dip));
+        }
+        self.settings_text_measures.borrow_mut().insert(
+            id,
+            TextMeasurement {
+                text,
+                width,
+                dpi,
+                font,
+                pixels,
+            },
+        );
+        pixels
+    }
+    pub(super) fn settings_secondary_static(&self, hwnd: Handle) -> bool {
+        !hwnd.is_null()
+            && self
+                .controls
+                .borrow()
+                .iter()
+                .any(|(&id, control)| control.hwnd == hwnd && secondary_static(id))
+    }
+    fn row_height(&self, row: Row, width: i32, room: i32) -> i32 {
+        match row {
+            Row::Text(id, max) => {
+                let measured = self.text_metrics(id, width, max);
+                let extra = if id == ID_SETTINGS_RESOURCES {
+                    12
+                } else if heading(id) {
+                    8
+                } else {
+                    4
+                };
+                layout::measured_row_height(
+                    measured,
+                    self.dpi.get(),
+                    if heading(id) { 20 } else { 16 },
+                    max,
+                    extra,
+                    room,
+                )
+            }
+            Row::Button(_) => self.scale(40).min(room.max(1)),
+            Row::Pair(..) | Row::Edit(_) | Row::Color(..) => self.scale(36).min(room.max(1)),
+        }
     }
     pub(super) fn settings_heights(&self) -> Vec<i32> {
         let view = self.viewport();
-        let width = (rect(self.hwnd.get()).right - view.right - self.scale(16)).max(0);
+        let width = layout::panel_frame(
+            self.geometry().viewport,
+            rect(self.hwnd.get()).right,
+            self.dpi.get(),
+        )
+        .content
+        .w;
         let room = self.settings_scroll_room();
         self.scroll_rows(view)
             .into_iter()
@@ -473,20 +601,34 @@ impl State {
         let s = |n| self.scale(n);
         let bh = (height - s(4)).max(0);
         match row {
-            Row::Button(id) | Row::Text(id, _) | Row::Edit(id) => {
-                self.place(self.h(id), x, y, width, bh, true)
-            }
-            Row::Pair(a, b) | Row::Color(a, b) => {
-                let gap = s(4).min(width);
-                let occupied = (width - gap).max(0);
-                let left = if matches!(row, Row::Color(..)) {
-                    occupied * 54 / 100
+            Row::Text(id, _) => {
+                let top = if id == ID_SETTINGS_RESOURCES {
+                    s(8).min(bh)
                 } else {
-                    occupied / 2
+                    0
                 };
+                let gap = if heading(id) && id != ID_SETTINGS_RESOURCES {
+                    s(8)
+                } else {
+                    s(4)
+                };
+                self.place(
+                    self.h(id),
+                    x,
+                    y + top,
+                    width,
+                    (height - top - gap).max(0),
+                    true,
+                );
+            }
+            Row::Button(id) | Row::Edit(id) => self.place(self.h(id), x, y, width, bh, true),
+            Row::Pair(a, b) | Row::Color(a, b) => {
+                let gap = s(8).min(width);
+                let occupied = (width - gap).max(0);
+                let left = occupied / 2;
                 // Center narrow labels vertically beside the ordinary edit.
                 let label_pad = if matches!(row, Row::Color(..)) {
-                    s(6).min(bh / 2)
+                    s(8).min(bh / 2)
                 } else {
                     0
                 };
@@ -510,8 +652,13 @@ impl State {
             return;
         }
         let s = |n| self.scale(n);
-        let width = (rect(self.hwnd.get()).right - view.right - s(16)).max(0);
-        let x = view.right + s(8);
+        let frame = layout::panel_frame(
+            self.geometry().viewport,
+            rect(self.hwnd.get()).right,
+            self.dpi.get(),
+        );
+        let width = frame.content.w;
+        let x = frame.content.x;
         let rows = self.scroll_rows(view);
         let heights = self.settings_heights();
         let mut y = view.top + self.settings_rows_top();
@@ -532,9 +679,9 @@ impl State {
         // placement state owns visibility; changing scroll keeps edits intact.
         let mut shown = Vec::new();
         if self.fixed_categories(view) {
-            let mut nav_y = view.top + s(40);
+            let mut nav_y = view.top + s(48);
             for r in NAV_ROWS {
-                let h = s(34);
+                let h = s(36);
                 self.place_row(r, x, nav_y, width, h);
                 nav_y += h;
                 shown.extend(r.ids().into_iter().flatten());
@@ -547,12 +694,12 @@ impl State {
             shown.extend(row.ids().into_iter().flatten());
         }
         if self.fixed_theme_actions(view) {
-            let mut action_y = view.bottom - self.theme_footer_height(view);
+            let mut action_y = view.bottom - self.theme_footer_height(view) + s(8);
             for row in THEME_ACTION_ROWS {
                 let height = if matches!(row, Row::Button(_)) {
-                    s(38)
+                    s(40)
                 } else {
-                    s(34)
+                    s(36)
                 };
                 self.place_row(row, x, action_y, width, height);
                 action_y += height;

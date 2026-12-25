@@ -150,7 +150,55 @@ function Start-Restored([bool]$Expected) {
     }
     return $proc
 }
+function Same-Edges([int[]]$A,[int[]]$B) {
+    if($A.Count -ne 4 -or $B.Count -ne 4){return $false}
+    for($i=0;$i -lt 4;$i++){if([Math]::Abs($A[$i]-$B[$i]) -gt 2){return $false}}
+    return $true
+}
 try {
+    $step='native caption controls, actual drag gap and retained resize frame'
+    Wait-Until $Browser 'initial real caption buttons' { [ChromeRustQaWin32]::CaptionMatches($root,$owner,$false) }
+    $normal=[ChromeRustQaLongPage]::MeasureCaption($root,$owner)
+    if($normal.Maximized){throw 'Fresh fixture should have a normal restored window.'}
+    $hits=[ChromeRustQaLongPage]::CaptionHits($root,$owner)
+    Pass-Step $step @{normal=$normal;hits=$hits;limitation='Direct owned WM_NCHITTEST results, not physical drag/Snap gesture.'}
+
+    $step='native caption maximize and restore'
+    [ChromeRustQaWin32]::ClickCaption($root,$owner,8,$false)
+    Wait-Until $Browser 'maximized OS state, work-area client and real restore label' {
+        [ChromeRustQaLongPage]::Zoomed($root,$owner) -and [ChromeRustQaWin32]::CaptionMatches($root,$owner,$true) -and [ChromeRustQaLongPage]::MeasureCaption($root,$owner).WorkAreaMatches
+    }
+    $maximized=[ChromeRustQaLongPage]::MeasureCaption($root,$owner)
+    [ChromeRustQaWin32]::ClickCaption($root,$owner,8,$true)
+    Wait-Until $Browser 'normal restored caption and actual original client bounds' {
+        ![ChromeRustQaLongPage]::Zoomed($root,$owner) -and [ChromeRustQaWin32]::CaptionMatches($root,$owner,$false) -and (Same-Edges ([ChromeRustQaLongPage]::MeasureCaption($root,$owner).Client) $normal.Client)
+    }
+    $restored=[ChromeRustQaLongPage]::MeasureCaption($root,$owner)
+    if(!(Same-Edges $restored.Outer $normal.Outer)){throw 'Caption restore did not restore actual prior outer bounds.'}
+    Pass-Step $step @{maximized=$maximized;restored=$restored;native_work_area_verified=$true;edge_tolerance_px=2;physical_snap='NOT_PROVEN'}
+
+    $step='native caption minimize and owned restore'
+    [ChromeRustQaWin32]::ClickCaption($root,$owner,7,$false)
+    Wait-Until $Browser 'real minimized OS state' { [ChromeRustQaLongPage]::Minimized($root,$owner) }
+    [ChromeRustQaLongPage]::Restore($root,$owner)
+    Wait-Until $Browser 'owned normal restore and caption visible' {
+        ![ChromeRustQaLongPage]::Minimized($root,$owner) -and ![ChromeRustQaLongPage]::Zoomed($root,$owner) -and [ChromeRustQaWin32]::CaptionMatches($root,$owner,$false) -and (Same-Edges ([ChromeRustQaLongPage]::MeasureCaption($root,$owner).Client) $normal.Client)
+    }
+    Pass-Step $step @{minimized_observed=$true;restored=[ChromeRustQaLongPage]::MeasureCaption($root,$owner)}
+
+    $step='F11 native caption hidden and restored'
+    [ChromeRustQaLongPage]::F11($root,$owner)
+    Wait-Until $Browser 'caption and address hidden during fullscreen' {
+        if(![ChromeRustQaWin32]::CaptionVisibility($root,$owner,$false) -or [ChromeRustQaLongPage]::AddressVisible($root,$owner)){return $false}
+        try{$pane=[ChromeRustQaLongPage]::Pane($root,$owner);return ($pane[1] -eq $pane[3] -and $pane[2] -eq $pane[4])}catch{return $false}
+    }
+    [ChromeRustQaLongPage]::F11($root,$owner)
+    Wait-Until $Browser 'normal caption and original address visible again' {
+        [ChromeRustQaWin32]::CaptionMatches($root,$owner,$false) -and [ChromeRustQaLongPage]::AddressVisible($root,$owner) -and (Same-Edges ([ChromeRustQaLongPage]::MeasureCaption($root,$owner).Client) $normal.Client)
+    }
+    if([ChromeRustQaWin32]::Address($root,$owner) -ne ($base+'/one')){throw 'Caption/F11 changed local fixture address.'}
+    Pass-Step $step @{caption_hidden=$true;restored=$true}
+
     $step='default startup update check off with idle status and no verified release action'
     $browserSmall=Capture-View $Browser $root $owner 'native-window-browser.png' $false
     $browserWide=Capture-Wide $Browser $root $owner 'native-window-browser-wide.png' $false
@@ -254,9 +302,13 @@ try {
     Wait-Until $styled 'restored custom provider in native edit' { [ChromeRustQaWin32]::Beta5EditorVisible($styledRoot,$styledOwner,57) -and [ChromeRustQaWin32]::Beta5EditorText($styledRoot,$styledOwner,57) -eq 'https://search.example.org/find?q={query}' }
     [ChromeRustQaWin32]::ClickBeta5Editor($styledRoot,$styledOwner,50)
     Wait-Until $styled 'restored light color in native edit' { [ChromeRustQaWin32]::Beta5EditorVisible($styledRoot,$styledOwner,69) -and [ChromeRustQaWin32]::Beta5EditorText($styledRoot,$styledOwner,69) -eq '#F5F7FA' }
-    Close-One $styled
-    if (!(Pref-Is $false)) { throw 'Final disabled preference or local session mismatch.' }
-    Pass-Step $step
+    # Final normal exit through the actual native custom caption close button.
+    [ChromeRustQaWin32]::ClickCaption($styledRoot,$styledOwner,9,$false)
+    if (!$styled.WaitForExit($TimeoutSeconds*1000)) { throw 'Owned native caption close did not exit normally.' }
+    $styled.Refresh()
+    if ($styled.ExitCode -ne 0) { throw "Owned native caption close exit code $($styled.ExitCode)." }
+    if (!(Pref-Is $false) -or (Read-Prefs).search_provider.custom -ne 'https://search.example.org/find?q={query}' -or (Read-Prefs).theme.colors.background -ne '#F5F7FA') { throw 'Final native caption close lost local session or committed preferences.' }
+    Pass-Step $step @{native_caption_close=$true;persisted_after_close=$true}
     [pscustomobject]@{status='PASS';steps=$steps.ToArray();note='Real opt-in/manual check path. EXPLICIT_CHECK_ERROR is not a successful network response. No release opened, installer downloaded or launched. Only fresh isolated profile.'}|ConvertTo-Json -Depth 6|Set-Content -LiteralPath $evidence -Encoding utf8
 } catch {
     $steps.Add([pscustomobject]@{test=$step;result='FAIL';error=$_.Exception.Message})

@@ -21,6 +21,14 @@ pub(super) const WM_SETFONT: u32 = 0x30;
 pub(super) const WM_SETICON: u32 = 0x80;
 pub(super) const WM_NCCREATE: u32 = 0x81;
 pub(super) const WM_NCDESTROY: u32 = 0x82;
+pub(super) const WM_NCCALCSIZE: u32 = 0x83;
+pub(super) const WM_NCHITTEST: u32 = 0x84;
+pub(super) const HTCLIENT: isize = 1;
+pub(super) const HTCAPTION: isize = 2;
+pub(super) const SC_MINIMIZE: usize = 0xf020;
+pub(super) const SC_MAXIMIZE: usize = 0xf030;
+pub(super) const SC_CLOSE: usize = 0xf060;
+pub(super) const SC_RESTORE: usize = 0xf120;
 pub(super) const WM_KEYDOWN: u32 = 0x100;
 pub(super) const WM_KEYUP: u32 = 0x101;
 pub(super) const WM_CHAR: u32 = 0x102;
@@ -183,6 +191,8 @@ unsafe extern "system" {
     pub(super) fn TrackMouseEvent(event: *mut TrackMouse) -> i32;
     pub(super) fn ScreenToClient(hwnd: Handle, point: *mut Point) -> i32;
     pub(super) fn IsWindow(hwnd: Handle) -> i32;
+    pub(super) fn IsZoomed(hwnd: Handle) -> i32;
+    pub(super) fn IsIconic(hwnd: Handle) -> i32;
     pub(super) fn IsWindowEnabled(hwnd: Handle) -> i32;
     pub(super) fn DestroyWindow(hwnd: Handle) -> i32;
     pub(super) fn ShowWindow(hwnd: Handle, how: i32) -> i32;
@@ -233,6 +243,7 @@ unsafe extern "system" {
         flags: u32,
     ) -> i32;
     pub(super) fn MonitorFromWindow(hwnd: Handle, flags: u32) -> Handle;
+    pub(super) fn MonitorFromRect(rect: *const RECT, flags: u32) -> Handle;
     pub(super) fn GetMonitorInfoW(mon: Handle, info: *mut MonitorInfo) -> i32;
 }
 #[link(name = "dwmapi")]

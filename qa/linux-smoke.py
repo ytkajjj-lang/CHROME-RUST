@@ -57,6 +57,19 @@ def wait(fn,msg,timeout=25):
     raise RuntimeError(msg)
 def capture(*args,check=True):
     return subprocess.run(args,capture_output=True,text=True,check=check,timeout=8).stdout.strip()
+def parse_client_geometry(raw):
+    labels=("Absolute upper-left X","Absolute upper-left Y","Width","Height")
+    values=[]
+    for label in labels:
+        match=re.search(r"^\s*"+re.escape(label)+r":\s*(-?\d+)\s*$",raw,re.M)
+        if not match:
+            raise RuntimeError("xwininfo omitted "+label)
+        values.append(int(match.group(1)))
+    return tuple(values)
+def rect_inside(inner,outer):
+    x,y,w,h=inner
+    ox,oy,ow,oh=outer
+    return w>0 and h>0 and ow>0 and oh>0 and ox<=x and oy<=y and x+w<=ox+ow and y+h<=oy+oh
 def children(pid):
     todo=[pid];found=set()
     while todo:
@@ -122,6 +135,7 @@ with tempfile.TemporaryDirectory(prefix="chrome-rust-native-") as tmp:
         global proc,log,wid
         log=(a.evidence/"browser.log").open("a")
         before=trace_count("browser-created")
+        activation_before=trace_count("window-activated")
         proc=subprocess.Popen([str(binary)],cwd=tmp,env=env,stdout=log,stderr=log,start_new_session=True)
         def window():
             if proc.poll() is not None: raise RuntimeError(f"browser exited early: {proc.returncode}")
@@ -133,6 +147,7 @@ with tempfile.TemporaryDirectory(prefix="chrome-rust-native-") as tmp:
         if wm:
             capture("xdotool","windowactivate","--sync",wid)
             wait(lambda:capture("xdotool","getactivewindow",check=False)==wid,"window manager did not activate owned window")
+            wait(lambda:trace_count("window-activated")>activation_before,"CEF did not observe native window manager activation")
         else:
             capture("xdotool","windowfocus","--sync",wid)
         wait(lambda:trace_count("browser-created")>before,"native window mapped but first BrowserView never completed creation")
@@ -149,11 +164,24 @@ with tempfile.TemporaryDirectory(prefix="chrome-rust-native-") as tmp:
         # Actual CEF native control bounds in screen DIPs; CI fixes Xvfb DPI
         # at 96 (scale 1). Confirm the center lies inside our own X11 client
         # window before sending the real pointer event.
-        x,y,w,h=wait(address_rect,"native address field has no laid-out bounds",8)
-        g=dict(v.split("=",1) for v in capture("xdotool","getwindowgeometry","--shell",wid).splitlines() if "=" in v)
+        def matched_geometry():
+            field=address_rect()
+            if field is None:return None
+            # xdotool getwindowgeometry under a reparenting WM can count
+            # frame offsets twice. xwininfo reports the X client absolute
+            # upper-left root coordinate independently of its frame.
+            raw=subprocess.run(["xwininfo","-id",wid],capture_output=True,text=True,
+                               check=True,timeout=8,env={**os.environ,"LC_ALL":"C"}).stdout
+            client=parse_client_geometry(raw)
+            result["address_bounds"]=field
+            result["client_bounds"]=client
+            result["client_geometry_source"]="xwininfo absolute upper-left"
+            # Check the ENTIRE field, not just its center. A pre-reparenting
+            # CEF trace may briefly be stale; wait for stable overlap before
+            # sending any input. The test never clicks outside its client.
+            return field if rect_inside(field,client) else None
+        x,y,w,h=wait(matched_geometry,"native address geometry outside actual X11 client (xwininfo)",8)
         cx,cy=x+w//2,y+h//2
-        assert int(g["X"])<=cx<int(g["X"])+int(g["WIDTH"]) and int(g["Y"])<=cy<int(g["Y"])+int(g["HEIGHT"]), "address geometry outside owned window"
-        result["address_bounds"]=[x,y,w,h]
         capture("xdotool","mousemove","--sync",str(cx),str(cy),"click","1")
         wait(address_focused,"mouse click did not focus the laid-out native address field",8)
         key("ctrl+a")
@@ -192,6 +220,13 @@ with tempfile.TemporaryDirectory(prefix="chrome-rust-native-") as tmp:
         wait(lambda:seen("one"),"redirect arrived but renderer JS did not execute")
         wait(lambda:title("Fixture one"),"renderer JS ran but title did not commit to native window")
         result["passed"].append("HTTP redirect + rendered JS + native title")
+        if shutil.which("xwd"):
+            # Only the owned fixture window, after real rendering. Evidence
+            # capture does not replace or satisfy any navigation assertion.
+            try:
+                subprocess.run(["xwd","-id",wid,"-silent","-out",str(a.evidence/"rendered-fixture.xwd")],
+                               check=False,timeout=8,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            except (OSError,subprocess.SubprocessError):pass
         # Independent acceptance: mouse navigation cannot masquerade as a
         # passed Ctrl+L. Require the exact shortcut to route AND focus.
         focus_address_shortcut()

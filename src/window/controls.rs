@@ -30,7 +30,7 @@ impl State {
             return Err(Error::from_thread());
         }
         unsafe {
-            SendMessageW(h, WM_SETFONT, self.font() as usize, 1);
+            SendMessageW(h, WM_SETFONT, self.font_for_control(id) as usize, 1);
             // The original procedure is per control, not per class. Store it before
             // installing the subclass so even destruction can forward native messages.
             let old = GetWindowLongPtrW(h, GWLP_WNDPROC);

@@ -15,6 +15,11 @@ pub(super) enum Role {
     Toolbar,
     PanelLabel,
     PanelAction,
+    PanelCategory,
+    PanelPrimary,
+    PanelIcon,
+    Caption,
+    CaptionClose,
 }
 #[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, Default)]
@@ -32,6 +37,7 @@ pub(super) struct Style {
     pub fill: Option<u32>,
     pub text: u32,
     pub outline: bool,
+    pub outline_color: u32,
     pub indicator: bool,
     pub flat: bool,
     pub left: bool,
@@ -39,6 +45,8 @@ pub(super) struct Style {
 #[cfg(any(windows, test))]
 pub(super) fn button_style(role: Role, f: Flags, palette: &ThemePalette) -> Style {
     let tab = matches!(role, Role::TabTitle | Role::TabClose);
+    let category = role == Role::PanelCategory;
+    let primary = role == Role::PanelPrimary;
     let base = if role == Role::Toolbar {
         palette.toolbar().colorref()
     } else {
@@ -47,7 +55,13 @@ pub(super) fn button_style(role: Role, f: Flags, palette: &ThemePalette) -> Styl
     let active = f.selected && !f.disabled;
     let hover = f.hovered && !f.disabled;
     let pressed = f.pressed && !f.disabled;
-    let fill = if pressed {
+    let primary_accent = primary && !f.disabled && !hover && !pressed;
+    let close_accent = role == Role::CaptionClose && hover && !pressed;
+    let fill = if close_accent {
+        Some(palette.close_hover().colorref())
+    } else if primary_accent {
+        Some(palette.accent().colorref())
+    } else if pressed {
         Some(palette.pressed().colorref())
     } else if hover {
         Some(palette.hover().colorref())
@@ -57,16 +71,23 @@ pub(super) fn button_style(role: Role, f: Flags, palette: &ThemePalette) -> Styl
         } else {
             palette.active().colorref()
         })
-    } else if matches!(role, Role::PanelLabel | Role::PanelAction) {
+    } else if category {
+        Some(palette.toolbar().colorref())
+    } else if matches!(
+        role,
+        Role::PanelLabel | Role::PanelAction | Role::PanelPrimary
+    ) {
         Some(palette.control().colorref())
     } else {
         None
     };
-    let text = if f.disabled {
+    let text = if primary_accent || close_accent {
+        palette.background().colorref()
+    } else if f.disabled {
         palette.muted().colorref()
     } else if role == Role::TabClose && hover {
         palette.close_hover().colorref()
-    } else if active && !tab {
+    } else if (active && !tab) || primary {
         palette.accent().colorref()
     } else if matches!(role, Role::TabTitle | Role::TabClose) && !active {
         palette.secondary().colorref()
@@ -78,7 +99,15 @@ pub(super) fn button_style(role: Role, f: Flags, palette: &ThemePalette) -> Styl
         fill,
         text,
         outline: f.focused && !f.disabled,
-        indicator: active && tab,
+        // A primary action has an accent fill; an accent-on-accent ring
+        // is invisible. The palette validator guarantees its background
+        // contrasts with accent, and accent contrasts with other surfaces.
+        outline_color: if primary_accent || close_accent {
+            palette.background().colorref()
+        } else {
+            palette.accent().colorref()
+        },
+        indicator: active && (tab || category),
         flat: tab,
         left: matches!(role, Role::TabTitle | Role::PanelLabel),
     }
@@ -104,10 +133,19 @@ pub enum Icon {
     Sleep,
     Audio,
     Gear,
+    MinimizeWindow,
+    MaximizeWindow,
+    RestoreWindow,
 }
 type Stroke = &'static [(i32, i32)];
 pub(super) fn icon_strokes(icon: Icon) -> &'static [Stroke] {
     match icon {
+        Icon::MinimizeWindow => &[&[(3, 8), (13, 8)]],
+        Icon::MaximizeWindow => &[&[(3, 3), (13, 3), (13, 13), (3, 13), (3, 3)]],
+        Icon::RestoreWindow => &[
+            &[(2, 6), (10, 6), (10, 14), (2, 14), (2, 6)],
+            &[(6, 6), (6, 2), (14, 2), (14, 10), (10, 10)],
+        ],
         Icon::Back => &[&[(13, 8), (3, 8)], &[(7, 4), (3, 8), (7, 12)]],
         Icon::Forward => &[&[(3, 8), (13, 8)], &[(9, 4), (13, 8), (9, 12)]],
         Icon::Refresh => &[
@@ -426,6 +464,11 @@ mod tests {
             Role::Toolbar,
             Role::PanelLabel,
             Role::PanelAction,
+            Role::PanelCategory,
+            Role::PanelPrimary,
+            Role::PanelIcon,
+            Role::Caption,
+            Role::CaptionClose,
         ] {
             for selected in [false, true] {
                 for hovered in [false, true] {
@@ -456,6 +499,72 @@ mod tests {
                         assert_eq!(d.text, ThemePalette::default().muted().colorref());
                         assert!(!d.indicator && !d.outline);
                     }
+                }
+            }
+        }
+    }
+    #[test]
+    fn section_and_primary_hierarchy_stays_opaque_legible_in_both_presets() {
+        for p in [ThemePalette::default(), ThemePalette::light()] {
+            let category = button_style(
+                Role::PanelCategory,
+                Flags {
+                    selected: true,
+                    focused: true,
+                    ..Flags::default()
+                },
+                &p,
+            );
+            let inactive = button_style(Role::PanelCategory, Flags::default(), &p);
+            assert!(category.indicator && category.outline && !category.left);
+            assert_ne!(category.fill, inactive.fill);
+            assert_eq!(
+                button_style(Role::PanelIcon, Flags::default(), &p).fill,
+                None
+            ); // solid chrome base, no extra button tile
+            let primary = button_style(Role::PanelPrimary, Flags::default(), &p);
+            assert_eq!(primary.fill, Some(p.accent().colorref()));
+            assert_eq!(primary.text, p.background().colorref());
+            let focused_primary = button_style(
+                Role::PanelPrimary,
+                Flags {
+                    focused: true,
+                    ..Flags::default()
+                },
+                &p,
+            );
+            assert!(!primary.outline && focused_primary.outline);
+            assert!(
+                contrast(
+                    focused_primary.outline_color,
+                    focused_primary.fill.unwrap_or(focused_primary.base)
+                ) >= 4.5
+            );
+            for role in [Role::PanelCategory, Role::PanelPrimary, Role::PanelIcon] {
+                for flags in [
+                    Flags::default(),
+                    Flags {
+                        focused: true,
+                        ..Flags::default()
+                    },
+                    Flags {
+                        hovered: true,
+                        ..Flags::default()
+                    },
+                    Flags {
+                        pressed: true,
+                        ..Flags::default()
+                    },
+                    Flags {
+                        selected: true,
+                        ..Flags::default()
+                    },
+                ] {
+                    let style = button_style(role, flags, &p);
+                    assert!(
+                        contrast(style.text, style.fill.unwrap_or(style.base)) >= 4.5,
+                        "{role:?} {style:?}"
+                    );
                 }
             }
         }
@@ -524,6 +633,9 @@ mod tests {
             Icon::Sleep,
             Icon::Audio,
             Icon::Gear,
+            Icon::MinimizeWindow,
+            Icon::MaximizeWindow,
+            Icon::RestoreWindow,
         ] {
             let strokes = icon_strokes(icon);
             assert!(!strokes.is_empty());
@@ -561,6 +673,9 @@ mod tests {
                 Icon::Sleep,
                 Icon::Audio,
                 Icon::Gear,
+                Icon::MinimizeWindow,
+                Icon::MaximizeWindow,
+                Icon::RestoreWindow,
             ] {
                 let a = glyph_bitmap(
                     icon,
@@ -643,6 +758,33 @@ mod tests {
         });
     }
     #[test]
+    fn real_caption_close_hover_and_focus_keep_both_solid_presets_readable() {
+        for p in [ThemePalette::default(), ThemePalette::light()] {
+            for role in [Role::Caption, Role::CaptionClose] {
+                for flags in [
+                    Flags::default(),
+                    Flags {
+                        hovered: true,
+                        focused: true,
+                        ..Flags::default()
+                    },
+                    Flags {
+                        pressed: true,
+                        focused: true,
+                        ..Flags::default()
+                    },
+                ] {
+                    let style = button_style(role, flags, &p);
+                    let surface = style.fill.unwrap_or(style.base);
+                    assert!(contrast(style.text, surface) >= 4.5);
+                    if style.outline {
+                        assert!(contrast(style.outline_color, surface) >= 3.0);
+                    }
+                }
+            }
+        }
+    }
+    #[test]
     fn svg_symbols_match_compiled_vector_strokes() {
         let svg = include_str!("window/icons.svg");
         for icon in [
@@ -665,6 +807,9 @@ mod tests {
             Icon::Sleep,
             Icon::Audio,
             Icon::Gear,
+            Icon::MinimizeWindow,
+            Icon::MaximizeWindow,
+            Icon::RestoreWindow,
         ] {
             let marker = format!("<symbol id=\"{icon:?}\"");
             let body = svg

@@ -6,15 +6,25 @@ impl State {
         let h = self.font.get();
         if h.is_null() { font() } else { h }
     }
+    pub(super) fn font_for_control(&self, id: usize) -> Handle {
+        if id == ID_PANEL_HEADER || settings::heading(id) {
+            let heading = self.heading_font.get();
+            if !heading.is_null() {
+                return heading;
+            }
+        }
+        self.font()
+    }
     pub(super) fn refresh_font(&self) {
-        // Negative height specifies character height; 14 DIP ~= 10.5 pt.
-        let new = unsafe {
+        // Two owned fonts per DPI: 14-DIP body and 16-DIP semibold headings.
+        // No font construction in WM_DRAWITEM or text-row measurement.
+        let create = |dip, weight| unsafe {
             CreateFontW(
-                -self.scale(14).max(1),
+                -self.scale(dip).max(1),
                 0,
                 0,
                 0,
-                400,
+                weight,
                 0,
                 0,
                 0,
@@ -26,20 +36,30 @@ impl State {
                 wide("Segoe UI").as_ptr(),
             )
         };
+        let new = create(14, 400);
         if new.is_null() {
             return;
         }
+        let heading = create(16, 600);
         let old = self.font.replace(new);
-        let controls: Vec<_> = self.controls.borrow().values().map(|c| c.hwnd).collect();
-        for h in controls {
+        let old_heading = self.heading_font.replace(heading);
+        self.settings_text_measures.borrow_mut().clear();
+        let controls: Vec<_> = self
+            .controls
+            .borrow()
+            .iter()
+            .map(|(&id, c)| (id, c.hwnd))
+            .collect();
+        for (id, h) in controls {
             unsafe {
-                SendMessageW(h, WM_SETFONT, new as usize, 1);
+                SendMessageW(h, WM_SETFONT, self.font_for_control(id) as usize, 1);
             }
         }
-        // Delete only custom fonts, after all controls use the replacement.
-        if !old.is_null() {
-            unsafe {
-                DeleteObject(old);
+        for owned in [old, old_heading] {
+            if !owned.is_null() {
+                unsafe {
+                    DeleteObject(owned);
+                }
             }
         }
     }

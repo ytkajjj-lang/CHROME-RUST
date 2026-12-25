@@ -6,11 +6,16 @@ using System.Text;
 
 public static class ChromeRustQaLongPage {
     [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left,Top,Right,Bottom; public int W {get{return Right-Left;}} public int H {get{return Bottom-Top;}} }
+    [StructLayout(LayoutKind.Sequential)] struct Point { public int X,Y; }
     [StructLayout(LayoutKind.Sequential)] struct MonitorInfo { public uint Size; public Rect Monitor,Work; public uint Flags; }
     [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr h);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
+    [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr h);
+    [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h,ref Point point);
     [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr h);
     [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h,uint which);
     [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr h,int id);
@@ -70,6 +75,103 @@ public static class ChromeRustQaLongPage {
             Host(root,owner);
             if(IsIconic(root)||!SetWindowPos(root,IntPtr.Zero,bounds[0],bounds[1],bounds[2],bounds[3],0x14))
                 throw new InvalidOperationException("Owned screenshot resize failed");
+        }finally{SetThreadDpiAwarenessContext(old);}
+    }
+    public static bool Zoomed(IntPtr root,uint owner){Host(root,owner);return IsZoomed(root);}
+    public sealed class CaptionMeasure {
+        public int[] Outer,Client,Work;
+        public bool Maximized;
+        public uint Dpi;
+        public bool WorkAreaMatches { get {
+            for(int i=0;i<4;i++) if(Math.Abs(Client[i]-Work[i])>2) return false;
+            return true;
+        } }
+    }
+    static int[] Edges(Rect r){return new int[]{r.Left,r.Top,r.Right,r.Bottom};}
+    static Rect ClientScreen(IntPtr root){
+        Rect c;var p=new Point();
+        if(!GetClientRect(root,out c)||!ClientToScreen(root,ref p))throw new InvalidOperationException("Actual client screen bounds unavailable");
+        return new Rect{Left=p.X,Top=p.Y,Right=p.X+c.W,Bottom=p.Y+c.H};
+    }
+    static Rect WindowRect(IntPtr h){Rect r;if(!GetWindowRect(h,out r)||r.W<1||r.H<1)throw new InvalidOperationException("Actual owned window bounds unavailable");return r;}
+    public static CaptionMeasure MeasureCaption(IntPtr root,uint owner){
+        var old=DpiContext();try{
+            Host(root,owner);if(IsIconic(root))throw new InvalidOperationException("Caption measurement requires restored or maximized window");
+            var info=new MonitorInfo();info.Size=(uint)Marshal.SizeOf(typeof(MonitorInfo));
+            if(!GetMonitorInfo(MonitorFromWindow(root,2),ref info))throw new InvalidOperationException("Monitor work area unavailable");
+            uint dpi=GetDpiForWindow(root);if(dpi==0)throw new InvalidOperationException("Caption DPI unavailable");
+            return new CaptionMeasure{Outer=Edges(WindowRect(root)),Client=Edges(ClientScreen(root)),Work=Edges(info.Work),Maximized=IsZoomed(root),Dpi=dpi};
+        }finally{SetThreadDpiAwarenessContext(old);}
+    }
+    static bool Contains(Rect r,int x,int y){return x>=r.Left&&x<r.Right&&y>=r.Top&&y<r.Bottom;}
+    static Rect CaptionButtonRect(IntPtr root,uint owner,int id){
+        IntPtr h=GetDlgItem(root,id);
+        if(!Owned(h,owner)||GetParent(h)!=root||GetDlgCtrlID(h)!=id||!ClassName(h).Equals("Button",StringComparison.OrdinalIgnoreCase)||!IsWindowVisible(h)||!IsWindowEnabled(h))
+            throw new InvalidOperationException("Expected real visible owned caption Button ID "+id);
+        return WindowRect(h);
+    }
+    static int[] ProbeHit(IntPtr root,uint owner,int x,int y,int expected,string label){
+        Host(root,owner);
+        if(x<short.MinValue||x>short.MaxValue||y<short.MinValue||y>short.MaxValue)throw new InvalidOperationException("Hit-test screen coordinates outside Win32 signed range");
+        int packed=unchecked((int)(((uint)y&0xffffU)<<16|((uint)x&0xffffU)));
+        UIntPtr result;if(SendMessage(root,0x84,UIntPtr.Zero,new IntPtr(packed),0x23,3000,out result)==IntPtr.Zero)
+            throw new InvalidOperationException("WM_NCHITTEST timed out: "+label);
+        int actual=unchecked((int)result.ToUInt64());
+        if(actual!=expected)throw new InvalidOperationException("WM_NCHITTEST "+label+": expected "+expected+", got "+actual+" at "+x+","+y);
+        return new int[]{x,y,actual};
+    }
+    public static Dictionary<string,object> CaptionHits(IntPtr root,uint owner){
+        var old=DpiContext();try{
+            Host(root,owner);if(IsIconic(root)||IsZoomed(root))throw new InvalidOperationException("Resize hit-test requires normal owned window");
+            Rect outer=WindowRect(root),client=ClientScreen(root),min=CaptionButtonRect(root,owner,7);
+            int y=min.Top+min.H/2,left=client.Left;
+            var children=Children(root,owner);var hits=new Dictionary<string,object>();
+            // Infer the actual reserved strip: no DPI guess or fixed x. The
+            // product leaves an empty drag interval immediately before min.
+            foreach(IntPtr h in children)if(IsWindowVisible(h)){
+                Rect r;if(!GetWindowRect(h,out r))throw new InvalidOperationException("Visible child geometry unavailable");
+                if(r.W>0&&r.H>0&&y>=r.Top&&y<r.Bottom&&r.Left<min.Left)left=Math.Max(left,r.Right);
+            }
+            int width=min.Left-left;uint dpi=GetDpiForWindow(root);
+            if(dpi==0||width<(int)((32*dpi+48)/96)-1)throw new InvalidOperationException("Actual tab strip lacks the 32 DIP empty drag gap: "+width+" px");
+            // The product guarantees 32 DIP immediately before Minimize; a
+            // wider no-HWND interval may include painted non-control branding.
+            int x=min.Left-(int)((16*dpi+48)/96);
+            if(x<left||!Contains(client,x,y))throw new InvalidOperationException("Reserved drag gap outside measured empty region/client");
+            foreach(IntPtr h in children)if(IsWindowVisible(h)){
+                Rect r;if(!GetWindowRect(h,out r)||Contains(r,x,y))throw new InvalidOperationException("Drag gap intersects a visible native child or child rect unavailable");
+            }
+            hits["drag_gap_px"]=width;hits["dpi"]=dpi;hits["drag_gap"]=ProbeHit(root,owner,x,y,2,"empty drag gap");
+            for(int id=7;id<=9;id++){
+                Rect r=CaptionButtonRect(root,owner,id);
+                int bx=r.Left+r.W/2,by=r.Top+r.H/2;
+                if(!Contains(client,bx,by))throw new InvalidOperationException("Caption control outside actual client");
+                // Custom native maximize intentionally does not advertise HTMAXBUTTON.
+                hits["button_"+id]=ProbeHit(root,owner,bx,by,1,"native caption button "+id);
+            }
+            int tabCount=0;
+            foreach(IntPtr h in children)if(IsWindowVisible(h)&&ClassName(h).Equals("Button",StringComparison.OrdinalIgnoreCase)&&GetDlgCtrlID(h)>=100){
+                Rect r;if(!GetWindowRect(h,out r)||r.W<1||r.H<1)continue;
+                int bx=r.Left+r.W/2,by=r.Top+r.H/2;
+                if(y>=r.Top&&y<r.Bottom&&Contains(client,bx,by)){
+                    hits["tab_control_"+GetDlgCtrlID(h)]=ProbeHit(root,owner,bx,by,1,"native tab button");tabCount++;
+                }
+            }
+            if(tabCount<1)throw new InvalidOperationException("No actual tab button in caption strip");
+            // Retained native resize frame: probe only measured nonclient strips,
+            // not an assumed DWM invisible border or a random interior pixel.
+            if(client.Left<=outer.Left||client.Top<=outer.Top||client.Right>=outer.Right||client.Bottom>=outer.Bottom)
+                throw new InvalidOperationException("Normal client lacks a retained native resize frame: outer="+String.Join(",",Edges(outer))+" client="+String.Join(",",Edges(client)));
+            int topFrame=client.Top-outer.Top,bottomFrame=outer.Bottom-client.Bottom;
+            if(Math.Abs(topFrame-bottomFrame)>2)
+                throw new InvalidOperationException("Former separate caption still occupies nonclient height: top="+topFrame+" bottom="+bottomFrame);
+            hits["top_frame_px"]=topFrame;hits["bottom_frame_px"]=bottomFrame;
+            int cx=client.Left+client.W/2,cy=client.Top+client.H/2;
+            hits["left_edge"]=ProbeHit(root,owner,outer.Left+(client.Left-outer.Left-1)/2,cy,10,"left resize edge");
+            hits["right_edge"]=ProbeHit(root,owner,client.Right+(outer.Right-client.Right-1)/2,cy,11,"right resize edge");
+            hits["top_edge"]=ProbeHit(root,owner,cx,outer.Top+(client.Top-outer.Top-1)/2,12,"top resize edge");
+            hits["bottom_edge"]=ProbeHit(root,owner,cx,client.Bottom+(outer.Bottom-client.Bottom-1)/2,15,"bottom resize edge");
+            return hits;
         }finally{SetThreadDpiAwarenessContext(old);}
     }
     public static bool Minimized(IntPtr root,uint owner){Host(root,owner);return IsIconic(root);}

@@ -60,11 +60,15 @@ fn rounded(dc: Handle, r: &RECT, radius: i32, fill: Option<u32>, border: u32) {
         );
     }
 }
-fn icon_for(id: usize, role: Role) -> Option<Icon> {
+fn icon_for(id: usize, role: Role, maximized: bool) -> Option<Icon> {
     if role == Role::TabClose {
         return Some(Icon::Close);
     }
     Some(match id {
+        ID_WINDOW_MIN => Icon::MinimizeWindow,
+        ID_WINDOW_MAX if maximized => Icon::RestoreWindow,
+        ID_WINDOW_MAX => Icon::MaximizeWindow,
+        ID_WINDOW_CLOSE => Icon::Close,
         ID_BACK => Icon::Back,
         ID_FORWARD => Icon::Forward,
         ID_REFRESH => Icon::Refresh,
@@ -156,8 +160,35 @@ impl State {
         }
         let palette = self.palette.get();
         let geometry = self.geometry();
+        let brand = layout::tab_brand(client.right, client.bottom, self.dpi.get());
+        if brand.usable() {
+            let mut r = bounds(brand);
+            let seam = self.scale(2).max(1);
+            let inset = self.scale(8).min(brand.h / 2);
+            fill_color(
+                dc,
+                &RECT {
+                    left: r.left,
+                    top: r.top + inset,
+                    right: r.left + seam,
+                    bottom: r.bottom - inset,
+                },
+                palette.accent().colorref(),
+            );
+            r.left = (r.left + self.scale(8)).min(r.right);
+            unsafe {
+                SetBkMode(dc, 1);
+                SetTextColor(dc, palette.secondary().colorref());
+                SelectObject(dc, self.font_for_control(ID_PANEL_HEADER));
+                let mut title = wide("C · RUST");
+                DrawTextW(dc, title.as_mut_ptr(), -1, &mut r, 1 | 4 | 0x20 | 0x800);
+            }
+        }
         let toolbar = bounds(geometry.toolbar);
         fill_color(dc, &toolbar, palette.toolbar().colorref());
+        for sep in layout::tool_separators(geometry, self.dpi.get()) {
+            fill_color(dc, &bounds(sep), palette.divider().colorref());
+        }
         let view = bounds(geometry.viewport);
         let seam = self.scale(1).max(1);
         fill_color(
@@ -181,6 +212,8 @@ impl State {
             palette.divider().colorref(),
         );
         if self.panel.get() != Panel::None {
+            let frame = layout::panel_frame(geometry.viewport, client.right, self.dpi.get());
+            fill_color(dc, &bounds(frame.divider), palette.divider().colorref());
             fill_color(
                 dc,
                 &RECT {
@@ -197,7 +230,7 @@ impl State {
         rounded(
             dc,
             &shell,
-            self.scale(13),
+            self.scale(16),
             Some(palette.control().colorref()),
             if focused {
                 palette.accent().colorref()
@@ -226,30 +259,31 @@ impl State {
                 )
             })
         };
-        let role = tab_role.unwrap_or_else(|| match id {
-            ID_NEW | ID_TAB_PREV | ID_TAB_NEXT => Role::TabTool,
-            ID_PANEL_CLOSE
-            | ID_PANEL_UP
-            | ID_PANEL_DOWN
-            | ID_HISTORY_RECORD
-            | ID_HISTORY_CLEAR
-            | ID_BOOKMARK_PAGE_PREV
-            | ID_BOOKMARK_PAGE_NEXT => Role::PanelAction,
-            _ if settings::button_role(id) => Role::PanelLabel,
-            _ if id >= FIRST_DYNAMIC => {
-                if self
-                    .panel_rows
-                    .borrow()
-                    .iter()
-                    .any(|r| r.controls.first() == Some(&item.hwnd))
-                {
-                    Role::PanelLabel
-                } else {
-                    Role::PanelAction
+        let role = tab_role
+            .or_else(|| settings::button_role(id))
+            .unwrap_or_else(|| match id {
+                ID_NEW | ID_TAB_PREV | ID_TAB_NEXT => Role::TabTool,
+                ID_WINDOW_MIN | ID_WINDOW_MAX => Role::Caption,
+                ID_WINDOW_CLOSE => Role::CaptionClose,
+                ID_PANEL_CLOSE | ID_PANEL_UP | ID_PANEL_DOWN => Role::PanelIcon,
+                ID_HISTORY_RECORD
+                | ID_HISTORY_CLEAR
+                | ID_BOOKMARK_PAGE_PREV
+                | ID_BOOKMARK_PAGE_NEXT => Role::PanelAction,
+                _ if id >= FIRST_DYNAMIC => {
+                    if self
+                        .panel_rows
+                        .borrow()
+                        .iter()
+                        .any(|r| r.controls.first() == Some(&item.hwnd))
+                    {
+                        Role::PanelLabel
+                    } else {
+                        Role::PanelAction
+                    }
                 }
-            }
-            _ => Role::Toolbar,
-        });
+                _ => Role::Toolbar,
+            });
         let palette = self.palette.get();
         let style = button_style(
             role,
@@ -275,16 +309,23 @@ impl State {
                 fill_color(item.dc, &item.rect, color);
             } else {
                 let surface = inset(item.rect, self.scale(1));
-                rounded(item.dc, &surface, self.scale(7), Some(color), color);
+                rounded(item.dc, &surface, self.scale(8), Some(color), color);
             }
         }
         if style.indicator {
             let mut line = item.rect;
+            if role == Role::PanelCategory {
+                let pad = self.scale(8).min((line.right - line.left).max(0) / 4);
+                line.left += pad;
+                line.right -= pad;
+                line.bottom -= self.scale(3).min((line.bottom - line.top).max(0) / 3);
+            }
             line.top = (line.bottom - self.scale(2).max(1)).max(line.top);
             fill_color(item.dc, &line, palette.accent().colorref());
         }
         let icon_background = style.fill.unwrap_or(style.base);
-        let drawn = icon_for(id, role).is_some_and(|icon| {
+        let maximized = id == ID_WINDOW_MAX && unsafe { IsZoomed(self.hwnd.get()) } != 0;
+        let drawn = icon_for(id, role, maximized).is_some_and(|icon| {
             draw_icon(
                 item.dc,
                 item.rect,
@@ -298,13 +339,13 @@ impl State {
             unsafe {
                 SetBkMode(item.dc, 1);
                 SetTextColor(item.dc, style.text);
-                SelectObject(item.dc, self.font());
+                SelectObject(item.dc, self.font_for_control(id));
                 let mut text = wide(&display.unwrap_or_else(|| get_text(item.hwnd)));
                 let mut r = item.rect;
                 let pad = if style.left {
-                    self.scale(9)
+                    self.scale(12)
                 } else {
-                    self.scale(3)
+                    self.scale(6)
                 };
                 let pad = pad.min((r.right - r.left).max(0) / 3);
                 r.left += pad;
@@ -325,7 +366,7 @@ impl State {
                 &inset(item.rect, self.scale(2)),
                 self.scale(6),
                 None,
-                palette.accent().colorref(),
+                style.outline_color,
             );
         }
         unsafe {

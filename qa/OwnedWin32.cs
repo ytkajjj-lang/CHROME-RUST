@@ -79,6 +79,39 @@ public static class ChromeRustQaWin32
             throw new InvalidOperationException("Actual hosted browser process architecture does not match expected AMD64/WOW64.");
     }
     public static void ValidateRoot(IntPtr root, uint owner) { CheckHost(root, owner); }
+    // Actual native custom caption HWNDs, never arbitrary WM_SYSCOMMAND targets.
+    static IntPtr CaptionControl(IntPtr root, uint owner, int id) {
+        if(id!=7 && id!=8 && id!=9) throw new InvalidOperationException("Only caption controls allowed");
+        CheckHost(root,owner);
+        IntPtr child=GetDlgItem(root,id);
+        if(!Owned(child,owner)||GetParent(child)!=root||GetDlgCtrlID(child)!=id||!ClassName(child).Equals("BUTTON",StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Unexpected native caption button ownership/class/ID: "+id);
+        return child;
+    }
+    static string CaptionLabel(int id,bool maximized) {
+        return id==7?"Свернуть окно":id==8?(maximized?"Восстановить размер окна":"Развернуть окно"):"Закрыть окно";
+    }
+    public static bool CaptionVisibility(IntPtr root,uint owner,bool visible) {
+        for(int id=7;id<=9;id++) if(IsWindowVisible(CaptionControl(root,owner,id))!=visible) return false;
+        return true;
+    }
+    public static bool CaptionMatches(IntPtr root,uint owner,bool maximized) {
+        for(int id=7;id<=9;id++) {
+            IntPtr child=CaptionControl(root,owner,id);
+            if(!IsWindowVisible(child)||!IsWindowEnabled(child)||ReadText(child)!=CaptionLabel(id,maximized)) return false;
+        }
+        return true;
+    }
+    public static void ClickCaption(IntPtr root,uint owner,int id,bool maximized) {
+        IntPtr child=CaptionControl(root,owner,id);
+        CheckChild(root,owner,child,"BUTTON");
+        if(ReadText(child)!=CaptionLabel(id,maximized)) throw new InvalidOperationException("Unexpected native caption button name/state: "+id);
+        if(id==9) {
+            // Post BM_CLICK only to this exact verified button, because normal
+            // teardown may destroy its HWND before SendMessageTimeout returns.
+            if(!PostMessage(child,BmClick,UIntPtr.Zero,IntPtr.Zero)) throw new InvalidOperationException("Native caption close BM_CLICK failed");
+        } else Send(child,BmClick,0,IntPtr.Zero);
+    }
     public static string Address(IntPtr root, uint owner)
     {
         CheckHost(root, owner);
@@ -235,6 +268,61 @@ public static class ChromeRustQaWin32
         PressOwnedPrivacyDialog(root,owner,dialog,confirm?6:7); // IDYES / IDNO
         return true;
     }
+    // MB_OK is informational only. Windows may expose its button after the
+    // dialog text, and GetDlgItem(IDOK) is not sufficient on every host.
+    // Resolve only the unique, exact OK pushbutton on this verified owned dialog;
+    // never fall back to a general keyboard event or arbitrary dialog command.
+    static bool PressVerifiedInformationalOk(IntPtr root,uint owner,IntPtr dialog,string[] exactTexts) {
+        const int IDOK=1;
+        const uint DM_GETDEFID=0x0400, DC_HASDEFID=0x534b;
+        if(!Owned(dialog,owner)||GetWindow(dialog,GwOwner)!=root||ClassName(dialog)!="#32770"||
+           !IsWindowVisible(dialog)||ReadText(dialog)!="Chrome-Rust — сведения о соединении"||
+           !PrivacyDialogText(dialog,owner,exactTexts))
+            throw new InvalidOperationException("Informational privacy dialog identity changed");
+        var buttons=new List<IntPtr>();
+        var seen=new HashSet<IntPtr>();
+        for(IntPtr child=GetWindow(dialog,GwChild);child!=IntPtr.Zero&&seen.Add(child)&&seen.Count<=64;child=GetWindow(child,GwNext)) {
+            if(Owned(child,owner)&&GetParent(child)==dialog&&ClassName(child).Equals("BUTTON",StringComparison.OrdinalIgnoreCase))
+                buttons.Add(child);
+        }
+        // Bounded Wait-Until in privacy-controls.ps1 retries while native
+        // MessageBox is still constructing the exact child. Hidden template
+        // controls are not actionable; require exactly one visible pushbutton.
+        var visible=buttons.FindAll(b=>IsWindowVisible(b));
+        if(visible.Count==0) return false;
+        if(visible.Count!=1) throw new InvalidOperationException("Expected one visible owned MB_OK button, found "+visible.Count);
+        IntPtr button=visible[0];
+        if(!IsWindowEnabled(button)) return false;
+        string caption=ReadText(button).Replace("&","").Trim();
+        int actualId=GetDlgCtrlID(button);
+        if(!caption.Equals("OK",StringComparison.OrdinalIgnoreCase)&&!caption.Equals("ОК",StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Unexpected MB_OK caption for owned button ID "+actualId);
+        IntPtr idOk=GetDlgItem(dialog,IDOK);
+        // Query the documented default-pushbutton identity, not a guessed
+        // control index. It can corroborate an otherwise non-IDOK child ID.
+        UIntPtr result;
+        int defaultId=-1;
+        if(Message(dialog,DM_GETDEFID,UIntPtr.Zero,IntPtr.Zero,AbortIfHung|Block|ErrorOnExit,TimeoutMs,out result)!=IntPtr.Zero) {
+            ulong raw=result.ToUInt64();
+            if(((raw>>16)&0xffff)==DC_HASDEFID) defaultId=(int)(raw&0xffff);
+        }
+        if(actualId!=IDOK&&defaultId!=actualId) {
+            // IDCANCEL is the only additional standard dismiss ID accepted,
+            // only in the precisely verified, non-consent MB_OK dialog above
+            // with one visible direct button labelled exactly OK. Never do
+            // this for a confirmation prompt or any other dialog.
+            if(actualId!=2)
+                throw new InvalidOperationException("Unexpected owned MB_OK control ID "+actualId+", default ID "+defaultId);
+        }
+        if(!Owned(dialog,owner)||GetWindow(dialog,GwOwner)!=root||!Owned(button,owner)||GetParent(button)!=dialog||
+           !IsWindowVisible(button)||!IsWindowEnabled(button)||!ClassName(button).Equals("BUTTON",StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Verified informational OK button changed before click");
+        // This is the only clicked HWND. Log only synthetic, fixture-native
+        // identity details for diagnosing the prior failed lookup.
+        Console.WriteLine("Privacy MB_OK verified: child_id="+actualId+" default_id="+defaultId+" owned_buttons="+buttons.Count+" idok_lookup_matched="+(idOk==button));
+        if(!PostMessage(button,BmClick,UIntPtr.Zero,IntPtr.Zero)) throw new InvalidOperationException("Posting verified MB_OK click failed");
+        return true;
+    }
     public static bool DismissConnectionDiagnostic(IntPtr root,uint owner,string expectedUrl,bool neutral) {
         Uri uri;
         if(!Uri.TryCreate(expectedUrl,UriKind.Absolute,out uri)||uri.Host!="127.0.0.1"||uri.Scheme!="http"||
@@ -248,8 +336,7 @@ public static class ChromeRustQaWin32
         string[] exact=neutral?new[]{"Соединение текущего документа ещё не подтверждено CEF. Это не проверка репутации сайта."}:
             new[]{"Сайт: "+origin+suffix,"Сайт: "+uri.Authority+suffix,"Сайт: "+origin+"/"+suffix};
         if(!PrivacyDialogText(dialog,owner,exact)) throw new InvalidOperationException("Unexpected origin/transport diagnostic; not dismissed automatically");
-        PressOwnedPrivacyDialog(root,owner,dialog,1); // IDOK
-        return true;
+        return PressVerifiedInformationalOk(root,owner,dialog,exact);
     }
     public static bool PrivacyModalClosed(IntPtr root,uint owner) {
         CheckHost(root,owner);
@@ -593,7 +680,7 @@ public static class ChromeRustQaWin32
     }
     public static void SelectTab(IntPtr root, uint owner, string caption)
     {
-        if (caption != "Fixture One" && caption != "Fixture Two")
+        if (caption != "Fixture One" && caption != "Fixture Two" && caption != "Fixture Long A" && caption != "Fixture Long B")
             throw new InvalidOperationException("Only fixture tab titles allowed");
         List<IntPtr> matches = new List<IntPtr>();
         foreach (IntPtr child in DynamicButtons(root, owner))

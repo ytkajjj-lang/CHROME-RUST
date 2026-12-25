@@ -306,3 +306,223 @@ fn actual_placement_planner_suppresses_redundant_native_writes() {
         ]
     );
 }
+
+#[test]
+fn native_desktop_geometry_has_aligned_hitboxes_panel_edges_and_wordmark() {
+    // Exact client coordinate systems, not synthetic GPU or desktop captures.
+    for (width, height) in [(1004, 700), (1920, 1080)] {
+        let dpi = 96;
+        let p = chrome_layout(width, height, dpi, false, true);
+        assert_eq!(p.address_shell.y, 40);
+        assert_eq!(p.address_shell.h, 36);
+        assert_eq!(p.toolbar.y, 36);
+        assert_eq!(p.viewport.y, 80);
+        for hit in p.nav.into_iter().chain(p.tools) {
+            assert_eq!(hit.y, 40);
+            assert_eq!((hit.w, hit.h), (36, 36));
+        }
+        assert_eq!(
+            p.address.y * 2 + p.address.h,
+            p.address_shell.y * 2 + p.address_shell.h
+        );
+        for sep in tool_separators(p, dpi) {
+            assert!(sep.usable());
+            for tool in p.tools {
+                disjoint(sep, tool);
+            }
+        }
+        let frame = panel_frame(p.viewport, width, dpi);
+        assert_eq!(frame.content.x, p.viewport.w + 12);
+        assert_eq!(frame.content.w, 336);
+        assert_eq!(frame.title.x, frame.content.x);
+        assert_eq!(frame.actions[2].x + frame.actions[2].w, width - 12);
+        for a in frame.actions {
+            assert_eq!(a.y, 88);
+            assert_eq!((a.w, a.h), (32, 32));
+            disjoint(a, frame.title);
+        }
+        assert_eq!(frame.divider.x, frame.content.x);
+        assert_eq!(frame.divider.w, frame.content.w);
+        let brand = tab_brand(width, height, dpi);
+        assert!(brand.usable());
+        for count in [1, 3, 20, 256] {
+            let tabs = tab_layout(width, height, dpi, count, count - 1);
+            disjoint(brand, tabs.new_tab);
+            disjoint(brand, tabs.previous);
+            disjoint(brand, tabs.next);
+            for i in tabs.start..tabs.start + tabs.count {
+                let (a, b) = tabs.tab(i).unwrap();
+                disjoint(brand, a);
+                disjoint(brand, b);
+                assert_eq!(a.y, tabs.new_tab.y);
+                assert_eq!(b.y, tabs.new_tab.y);
+            }
+        }
+    }
+}
+#[test]
+fn compact_and_mixed_dpi_panel_header_and_group_gutters_never_overlap() {
+    for dpi in [96, 120, 144, 168, 192, 240] {
+        for dip in [420, 480, 610, 720, 854, 1004, 1280, 1920] {
+            let width = scale(dpi, dip);
+            let height = scale(dpi, 370);
+            let p = chrome_layout(width, height, dpi, false, true);
+            let frame = panel_frame(p.viewport, width, dpi);
+            let items = [
+                frame.title,
+                frame.actions[0],
+                frame.actions[1],
+                frame.actions[2],
+                frame.divider,
+            ];
+            for (i, &item) in items.iter().enumerate() {
+                inside(item, width, height);
+                assert!(item.x >= frame.content.x);
+                assert!(item.x + item.w <= frame.content.x + frame.content.w);
+                for &other in &items[i + 1..] {
+                    disjoint(item, other);
+                }
+            }
+            for sep in tool_separators(p, dpi) {
+                inside(sep, width, height);
+                for tool in p.tools {
+                    disjoint(sep, tool);
+                }
+            }
+            if dip < 900 {
+                assert!(!tab_brand(width, height, dpi).usable());
+            }
+        }
+    }
+}
+#[test]
+fn real_measured_height_uses_grid_without_old_blank_line_guess() {
+    assert_eq!(measured_row_height(17, 96, 16, 96, 4, 500), 24);
+    assert_eq!(measured_row_height(34, 96, 16, 96, 4, 500), 40);
+    assert_eq!(measured_row_height(51, 96, 16, 96, 4, 500), 56);
+    assert_eq!(measured_row_height(1000, 96, 16, 96, 4, 500), 100);
+    assert_eq!(measured_row_height(1000, 96, 16, 96, 4, 60), 60);
+    assert_eq!(measured_row_height(34, 192, 16, 96, 4, 1000), 48);
+}
+
+#[test]
+fn actual_caption_buttons_and_drag_gap_share_one_tab_row_at_all_supported_scales() {
+    for dpi in [96, 120, 144, 168, 192, 240] {
+        for dip in [404, 420, 480, 610, 854, 1004, 1920] {
+            let w = scale(dpi, dip);
+            let h = scale(dpi, 370);
+            let frame = caption_frame(w, h, dpi);
+            assert_eq!(frame.buttons[2].x + frame.buttons[2].w, w - scale(dpi, 8));
+            assert_eq!(frame.drag.w, scale(dpi, 32));
+            assert!(frame.drag.x + frame.drag.w <= frame.buttons[0].x);
+            for (i, &r) in frame.buttons.iter().enumerate() {
+                inside(r, w, h);
+                assert_eq!((r.w, r.h), (scale(dpi, 44), scale(dpi, 32)));
+                assert_eq!(r.y, scale(dpi, 4));
+                disjoint(r, frame.drag);
+                disjoint(r, frame.brand);
+                for &other in &frame.buttons[i + 1..] {
+                    disjoint(r, other);
+                }
+            }
+            for count in [0usize, 1, 3, 7, 256] {
+                let active = count.saturating_sub(1);
+                let t = tab_layout(w, h, dpi, count, active);
+                assert!(t.new_tab.usable());
+                if count > 0 {
+                    assert!(t.tab(active).is_some());
+                }
+                let mut boxes = vec![t.previous, t.next, t.new_tab];
+                for i in t.start..t.start + t.count {
+                    let (a, b) = t.tab(i).unwrap();
+                    boxes.extend([a, b]);
+                }
+                boxes.extend(frame.buttons);
+                for r in boxes {
+                    if r.usable() {
+                        disjoint(r, frame.drag);
+                        assert!(!caption_drag_point(
+                            w,
+                            h,
+                            dpi,
+                            count,
+                            active,
+                            r.x + r.w / 2,
+                            r.y + r.h / 2
+                        ));
+                    }
+                }
+                assert!(caption_drag_point(
+                    w,
+                    h,
+                    dpi,
+                    count,
+                    active,
+                    frame.drag.x + frame.drag.w / 2,
+                    frame.drag.y + frame.drag.h / 2
+                ));
+                if frame.brand.usable() {
+                    assert!(caption_drag_point(
+                        w,
+                        h,
+                        dpi,
+                        count,
+                        active,
+                        frame.brand.x + frame.brand.w / 2,
+                        frame.brand.y + frame.brand.h / 2
+                    ));
+                }
+                assert!(!caption_drag_point(
+                    w,
+                    h,
+                    dpi,
+                    count,
+                    active,
+                    frame.drag.x,
+                    scale(dpi, 40)
+                ));
+            }
+            assert_eq!(
+                chrome_layout(w, h, dpi, false, false).toolbar.y,
+                scale(dpi, 36)
+            );
+        }
+    }
+}
+#[test]
+fn caption_reclaim_preserves_resize_frame_and_maximized_work_area_top() {
+    assert_eq!(reclaimed_caption_top(100, 136, 8, None), 108);
+    assert_eq!(reclaimed_caption_top(-500, -428, 16, None), -484);
+    // Maximized outer frame starts outside the work area on a monitor with a top taskbar.
+    assert_eq!(reclaimed_caption_top(32, 68, 8, Some(40)), 40);
+    assert_eq!(reclaimed_caption_top(-728, -680, 8, Some(-720)), -720);
+    // Never expand beyond the proposed window or above an already smaller default client.
+    assert_eq!(reclaimed_caption_top(100, 108, 8, Some(0)), 100);
+    assert_eq!(reclaimed_caption_top(100, 105, 8, None), 105);
+}
+#[test]
+fn fallback_resize_is_only_outside_the_actual_client_and_keeps_corners() {
+    use ResizeEdge::*;
+    for dpi in [96, 144, 192] {
+        let w = scale(dpi, 1004);
+        let h = scale(dpi, 700);
+        let corner = scale(dpi, 12);
+        assert_eq!(resize_edge(w, h, -1, h / 2, corner), Some(Left));
+        assert_eq!(resize_edge(w, h, w, h / 2, corner), Some(Right));
+        assert_eq!(resize_edge(w, h, w / 2, -1, corner), Some(Top));
+        assert_eq!(resize_edge(w, h, w / 2, h, corner), Some(Bottom));
+        assert_eq!(resize_edge(w, h, 1, -1, corner), Some(TopLeft));
+        assert_eq!(resize_edge(w, h, w - 1, -1, corner), Some(TopRight));
+        assert_eq!(resize_edge(w, h, -1, h - 1, corner), Some(BottomLeft));
+        assert_eq!(resize_edge(w, h, w, h - 1, corner), Some(BottomRight));
+        for (x, y) in [
+            (0, 0),
+            (w - 1, 0),
+            (0, h - 1),
+            (w - 1, h - 1),
+            (w / 2, h / 2),
+        ] {
+            assert_eq!(resize_edge(w, h, x, y, corner), None);
+        }
+    }
+}

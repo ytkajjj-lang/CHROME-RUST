@@ -185,7 +185,7 @@ impl State {
         if self.panel.get() == Panel::Settings {
             self.settings_rows_top()
         } else if self.panel.get() == Panel::Bookmarks {
-            self.scale(74)
+            self.scale(88)
         } else {
             layout::panel_list_top(self.dpi.get(), self.panel.get() == Panel::History)
         }
@@ -221,6 +221,28 @@ impl State {
         self.place_box(self.h(ID_TAB_PREV), tab_layout.previous, !full);
         self.place_box(self.h(ID_TAB_NEXT), tab_layout.next, !full);
         self.place_box(self.h(ID_NEW), tab_layout.new_tab, !full);
+        let caption = layout::caption_frame(w, h, self.dpi.get());
+        for (id, box_px) in [ID_WINDOW_MIN, ID_WINDOW_MAX, ID_WINDOW_CLOSE]
+            .into_iter()
+            .zip(caption.buttons)
+        {
+            self.place_box(self.h(id), box_px, !full);
+        }
+        if !full {
+            let max = self.h(ID_WINDOW_MAX);
+            let (label, glyph) = if unsafe { IsZoomed(self.hwnd.get()) } != 0 {
+                ("Восстановить размер окна", "▣")
+            } else {
+                ("Развернуть окно", "□")
+            };
+            if !max.is_null() && get_text(max) != label {
+                set_text(max, label);
+                self.set_button_visual(max, glyph);
+                unsafe {
+                    InvalidateRect(max, ptr::null(), 0);
+                }
+            }
+        }
         for (id, r) in [ID_BACK, ID_FORWARD, ID_REFRESH]
             .into_iter()
             .zip(layout.nav)
@@ -253,96 +275,68 @@ impl State {
             bottom: viewport.y + viewport.h,
         };
         let panel_on = !full && self.panel.get() != Panel::None;
-        let panel_w = w - view.right;
-        let control_w = s(26).min((panel_w - s(12)).max(0) / 4);
-        let control_gap = s(3);
-        let close_x = w - s(7) - control_w;
-        let down_x = close_x - control_gap - control_w;
-        let up_x = down_x - control_gap - control_w;
-        self.place(
-            self.h(ID_PANEL_HEADER),
-            view.right + s(8),
-            view.top + s(5),
-            (up_x - view.right - s(11)).max(0),
-            s(28),
-            panel_on,
-        );
-        self.place(
-            self.h(ID_PANEL_UP),
-            up_x,
-            view.top + s(5),
-            control_w,
-            s(25),
-            panel_on,
-        );
-        self.place(
-            self.h(ID_PANEL_DOWN),
-            down_x,
-            view.top + s(5),
-            control_w,
-            s(25),
-            panel_on,
-        );
-        self.place(
-            self.h(ID_PANEL_CLOSE),
-            close_x,
-            view.top + s(5),
-            control_w,
-            s(25),
-            panel_on,
-        );
+        let frame = layout::panel_frame(viewport, w, self.dpi.get());
+        self.place_box(self.h(ID_PANEL_HEADER), frame.title, panel_on);
+        for (id, box_px) in [ID_PANEL_UP, ID_PANEL_DOWN, ID_PANEL_CLOSE]
+            .into_iter()
+            .zip(frame.actions)
+        {
+            self.place_box(self.h(id), box_px, panel_on);
+        }
+        let panel_x = frame.content.x;
+        let panel_w = frame.content.w;
         let history = panel_on && self.panel.get() == Panel::History;
-        let button_space = (panel_w - s(17)).max(0);
+        let button_space = (panel_w - s(4)).max(0);
         let record_width = button_space * 3 / 5;
         let clear_width = (button_space - record_width).max(0);
         self.place(
             self.h(ID_HISTORY_RECORD),
-            view.right + s(7),
-            view.top + s(38),
+            panel_x,
+            view.top + s(48),
             record_width,
-            s(30),
+            s(32),
             history,
         );
         self.place(
             self.h(ID_HISTORY_CLEAR),
-            view.right + s(7) + record_width + s(3),
-            view.top + s(38),
+            panel_x + record_width + s(4),
+            view.top + s(48),
             clear_width,
-            s(30),
+            s(32),
             history,
         );
         self.place(
             self.h(ID_HISTORY_INFO),
-            view.right + s(8),
-            view.top + s(71),
-            (panel_w - s(16)).max(0),
+            panel_x,
+            view.top + s(84),
+            panel_w,
             s(20),
             history,
         );
         let bookmarks = panel_on && self.panel.get() == Panel::Bookmarks;
-        let page_width = s(30).min((panel_w - s(14)).max(0) / 4);
+        let page_width = s(32).min(panel_w / 4);
         self.place(
             self.h(ID_BOOKMARK_PAGE_PREV),
-            view.right + s(7),
-            view.top + s(38),
+            panel_x,
+            view.top + s(48),
             page_width,
-            s(30),
+            s(32),
             bookmarks,
         );
         self.place(
             self.h(ID_BOOKMARK_PAGE_NEXT),
-            w - s(7) - page_width,
-            view.top + s(38),
+            panel_x + panel_w - page_width,
+            view.top + s(48),
             page_width,
-            s(30),
+            s(32),
             bookmarks,
         );
         self.place(
             self.h(ID_BOOKMARK_PAGE_INFO),
-            view.right + s(10) + page_width,
-            view.top + s(42),
-            (panel_w - s(20) - 2 * page_width).max(0),
-            s(22),
+            panel_x + page_width + s(4),
+            view.top + s(52),
+            (panel_w - 2 * page_width - s(8)).max(0),
+            s(24),
             bookmarks,
         );
         let settings = panel_on && self.panel.get() == Panel::Settings;
@@ -357,14 +351,14 @@ impl State {
             .iter()
             .map(|r| r.controls.clone())
             .collect();
-        let line = s(27);
+        let line = s(32);
         let heights: Vec<_> = rows
             .iter()
             .map(|r| {
                 if r.len() > 1 {
-                    line * 2 + s(3)
+                    line * 2 + s(4)
                 } else {
-                    line + s(3)
+                    line + s(4)
                 }
             })
             .collect();
@@ -381,20 +375,13 @@ impl State {
         for (index, controls) in rows.into_iter().enumerate() {
             let visible = panel_on && (scroll.start..scroll.end).contains(&index);
             if let Some(first) = controls.first() {
-                self.place(
-                    *first,
-                    view.right + s(7),
-                    y,
-                    (panel_w - s(14)).max(0),
-                    line,
-                    visible,
-                );
+                self.place(*first, panel_x, y, panel_w, line, visible);
             }
             if controls.len() > 1 {
-                let bw = (panel_w - s(14)).max(0) / (controls.len() as i32 - 1);
-                let mut x = view.right + s(7);
+                let bw = panel_w / (controls.len() as i32 - 1);
+                let mut x = panel_x;
                 for &c in &controls[1..] {
-                    self.place(c, x, y + line, bw - s(2), line, visible);
+                    self.place(c, x, y + line, (bw - s(4)).max(0), line, visible);
                     x += bw;
                 }
             }
@@ -507,6 +494,11 @@ impl State {
         ] {
             self.named_button(id, label, glyph, command)?;
         }
+        // Standard owned accessible HWNDs; click/keyboard activation routes
+        // to WM_SYSCOMMAND, never a fake drawn-only caption hotzone.
+        self.named_button(ID_WINDOW_MIN, "Свернуть окно", "−", None)?;
+        self.named_button(ID_WINDOW_MAX, "Развернуть окно", "□", None)?;
+        self.named_button(ID_WINDOW_CLOSE, "Закрыть окно", "×", None)?;
         self.named_button(
             ID_SETTINGS_GEAR,
             "Настройки (Ctrl+,)",
