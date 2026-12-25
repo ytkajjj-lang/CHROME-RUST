@@ -12,7 +12,7 @@ use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 use url::Url;
 
 /// Поисковик по умолчанию. Запрос кодируется в UTF-8 (кириллица сохраняется).
-pub const SEARCH_BASE: &str = "https://ya.ru/search/?text=";
+pub const SEARCH_BASE: &str = "https://ya.ru/search/?";
 /// Стартовая страница первого запуска (приоритет ТЗ — YouTube).
 pub const START_URL: &str = "https://www.youtube.com/";
 /// Внутренняя пустая страница новой вкладки.
@@ -98,23 +98,17 @@ pub fn parse_input(input: &str) -> InputAction {
     if let Some(scheme) = explicit_scheme(trimmed) {
         let lower = scheme.to_ascii_lowercase();
 
-        // "localhost:8080/path" и "localhost:3000" — это хост с портом, а не схема.
-        if lower == "localhost" && looks_like_host_port(trimmed, scheme.len() + 1) {
+        if (lower == "localhost" || is_ascii_dns_host(scheme))
+            && looks_like_host_port(trimmed, scheme.len() + 1)
+        {
             return parse_host_without_scheme(trimmed);
         }
 
         return match lower.as_str() {
-            "http" | "https" => match Url::parse(trimmed) {
-                Ok(url)
-                    if url.host_str().is_some_and(|h| !h.is_empty())
-                        && (url.scheme() == "http" || url.scheme() == "https") =>
-                {
-                    InputAction::Navigate(url.to_string())
-                }
-                _ => InputAction::Reject {
-                    message: format!(
-                        "Некорректный адрес: {trimmed}. Проверьте имя сайта и порт."
-                    ),
+            "http" | "https" => match parse_http_url(trimmed) {
+                Some(url) => InputAction::Navigate(url.to_string()),
+                None => InputAction::Reject {
+                    message: format!("Некорректный адрес: {trimmed}. Проверьте имя сайта и порт."),
                 },
             },
             "file" => match Url::parse(trimmed) {
@@ -215,6 +209,36 @@ fn unc_path_to_url(path: &str) -> Option<String> {
     Some(format!("file://{server}/{tail_encoded}"))
 }
 
+fn parse_http_url(raw: &str) -> Option<Url> {
+    let (_, after_scheme) = raw.split_once(':')?;
+    let authority = after_scheme
+        .strip_prefix("//")?
+        .split(['/', '\\', '?', '#'])
+        .next()?;
+    if authority.is_empty() {
+        return None;
+    }
+    let url = Url::parse(raw).ok()?;
+    (matches!(url.scheme(), "http" | "https") && url.host().is_some()).then_some(url)
+}
+
+fn is_ascii_dns_host(host: &str) -> bool {
+    let Some((_, tld)) = host.rsplit_once('.') else {
+        return false;
+    };
+    tld.len() >= 2
+        && tld.bytes().all(|b| b.is_ascii_alphabetic())
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
 fn looks_like_host_port(s: &str, offset: usize) -> bool {
     let rest = &s[offset..];
     let port = rest.split(['/', '?', '#']).next().unwrap_or("");
@@ -231,8 +255,6 @@ fn looks_like_host_without_scheme(s: &str) -> bool {
     }
 
     // localhost[:port]
-    let host_port = authority.rsplit_once(':').unwrap_or(("", ""));
-    let _ = host_port;
     let host = strip_port(authority);
     let lower = host.to_ascii_lowercase();
 
@@ -250,7 +272,11 @@ fn looks_like_host_without_scheme(s: &str) -> bool {
         return true;
     }
     // Похоже на IPv4 с числами, но невалидное (999.1.1.1) — это поиск.
-    if host.split('.').count() == 4 && host.split('.').all(|p| p.chars().all(|c| c.is_ascii_digit())) {
+    if host.split('.').count() == 4
+        && host
+            .split('.')
+            .all(|p| p.chars().all(|c| c.is_ascii_digit()))
+    {
         return false;
     }
 
@@ -263,9 +289,7 @@ fn looks_like_host_without_scheme(s: &str) -> bool {
         return false;
     }
     let tld = labels[labels.len() - 1];
-    let tld_ok = tld.chars().count() >= 2
-        && tld.chars().all(|c| c.is_alphabetic());
-    tld_ok
+    tld.chars().count() >= 2 && tld.chars().all(|c| c.is_alphabetic())
 }
 
 fn strip_port(authority: &str) -> &str {
@@ -312,9 +336,13 @@ pub fn is_allowed_navigation_url(raw: &str) -> bool {
     if raw == BLANK_URL {
         return true;
     }
+    if explicit_scheme(raw)
+        .is_some_and(|s| s.eq_ignore_ascii_case("https") || s.eq_ignore_ascii_case("http"))
+    {
+        return parse_http_url(raw).is_some();
+    }
     match Url::parse(raw) {
         Ok(url) => match url.scheme() {
-            "http" | "https" => url.host_str().is_some_and(|h| !h.is_empty()),
             "file" => url.path().len() > 1,
             _ => false,
         },
@@ -378,26 +406,32 @@ pub fn display_url(raw: &str) -> String {
 
 /// Безопасное для логов представление URL: только схема, хост и путь, без query/fragment.
 pub fn sanitize_url_for_log(raw: &str) -> String {
-    match Url::parse(raw) {
-        Ok(mut url) => {
-            url.set_query(None);
-            url.set_fragment(None);
-            let mut s = url.to_string();
-            if s.len() > 200 {
-                s.truncate(200);
-                s.push('…');
-            }
-            s
-        }
-        Err(_) => {
-            let mut s = raw.to_string();
-            if s.len() > 80 {
-                s.truncate(80);
-                s.push('…');
-            }
-            s
-        }
+    if raw == BLANK_URL {
+        return BLANK_URL.to_owned();
     }
+    let Ok(mut url) = Url::parse(raw) else {
+        return "[invalid URL]".to_owned();
+    };
+    if !matches!(url.scheme(), "http" | "https" | "file") {
+        return "[redacted URL]".to_owned();
+    }
+    if (!url.username().is_empty() || url.password().is_some())
+        && (url.set_password(None).is_err() || url.set_username("").is_err())
+    {
+        return "[redacted URL]".to_owned();
+    }
+    url.set_query(None);
+    url.set_fragment(None);
+    let mut s = url.to_string();
+    if s.len() > 200 {
+        let mut end = 200;
+        while !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        s.truncate(end);
+        s.push('…');
+    }
+    s
 }
 
 #[cfg(test)]
@@ -445,7 +479,10 @@ mod tests {
     fn cyrillic_domain_is_punycoded() {
         let url = nav("пример.рф");
         assert_eq!(url, "https://xn--e1afmkfd.xn--p1ai/");
-        assert_eq!(nav("https://пример.рф/тест"), "https://xn--e1afmkfd.xn--p1ai/%D1%82%D0%B5%D1%81%D1%82");
+        assert_eq!(
+            nav("https://пример.рф/тест"),
+            "https://xn--e1afmkfd.xn--p1ai/%D1%82%D0%B5%D1%81%D1%82"
+        );
     }
 
     #[test]
@@ -502,7 +539,10 @@ mod tests {
             parse_input("999.1.1.1"),
             InputAction::Search { .. }
         ));
-        assert!(matches!(parse_input("что.где"), InputAction::Search { .. }));
+        assert!(matches!(
+            parse_input("что. где"),
+            InputAction::Search { .. }
+        ));
         assert!(matches!(
             parse_input("youtube.com/watch?v=1 и еще"),
             InputAction::Search { .. }
@@ -562,10 +602,7 @@ mod tests {
 
     #[test]
     fn malformed_http_urls_are_rejected() {
-        assert!(matches!(
-            parse_input("http://"),
-            InputAction::Reject { .. }
-        ));
+        assert!(matches!(parse_input("http://"), InputAction::Reject { .. }));
         assert!(matches!(
             parse_input("https:///path"),
             InputAction::Reject { .. }
@@ -582,7 +619,9 @@ mod tests {
         assert_eq!(url, "file:///C:/Temp/index.html");
         let url = nav(r"C:\Мои документы\тест 1.html");
         assert!(url.starts_with("file:///C:/"));
-        assert!(url.contains("%D0%9C%D0%BE%D0%B8%20%D0%B4%D0%BE%D0%BA%D1%83%D0%BC%D0%B5%D0%BD%D1%82%D1%8B"));
+        assert!(url.contains(
+            "%D0%9C%D0%BE%D0%B8%20%D0%B4%D0%BE%D0%BA%D1%83%D0%BC%D0%B5%D0%BD%D1%82%D1%8B"
+        ));
         assert!(url.ends_with("/%D1%82%D0%B5%D1%81%D1%82%201.html"));
     }
 
@@ -619,7 +658,10 @@ mod tests {
 
     #[test]
     fn host_and_site_key_extraction() {
-        assert_eq!(host_of("https://WWW.Example.com:8443/x"), Some("www.example.com".into()));
+        assert_eq!(
+            host_of("https://WWW.Example.com:8443/x"),
+            Some("www.example.com".into())
+        );
         assert_eq!(site_key_from_host("www.example.com"), "example.com");
         assert_eq!(site_key_from_host("a.b.example.com"), "example.com");
         assert_eq!(site_key_from_host("www.bbc.co.uk"), "bbc.co.uk");
@@ -652,5 +694,83 @@ mod tests {
             sanitize_url_for_log("https://example.com/"),
             "https://example.com/"
         );
+    }
+    #[test]
+    fn ambiguous_idn_uses_syntax_not_an_online_tld_lookup() {
+        assert_eq!(nav("что.где"), nav("https://что.где"));
+    }
+
+    #[test]
+    fn search_encodes_one_query_pair() {
+        for query in ["rust", "привет мир", "a&b=c+d #1", ""] {
+            let url = Url::parse(&search_url(query)).unwrap();
+            let pairs: Vec<_> = url.query_pairs().collect();
+            assert_eq!(pairs.len(), 1);
+            assert_eq!(&*pairs[0].0, "text");
+            assert_eq!(&*pairs[0].1, query);
+        }
+    }
+
+    #[test]
+    fn host_port_does_not_admit_malformed_ports_or_external_schemes() {
+        assert_eq!(
+            nav("test-box.example.com:81/?a=b#c"),
+            "http://test-box.example.com:81/?a=b#c"
+        );
+        for bad in [
+            "example.com:65536",
+            "example.com:",
+            "example.com:foo",
+            "example.com:8080@other.example",
+            "foo+bar.com:8080",
+            "example..com:8080",
+            "javascript:123",
+            "data:123",
+            "mailto:123",
+            "ms-settings:123",
+            "about:123",
+        ] {
+            assert!(
+                matches!(parse_input(bad), InputAction::Reject { .. }),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_http_needs_an_authority_for_input_and_sessions() {
+        for bad in [
+            "https:///path",
+            "http://",
+            "https://?q=x",
+            "https://#x",
+            "https:/example.com",
+        ] {
+            assert!(
+                matches!(parse_input(bad), InputAction::Reject { .. }),
+                "{bad:?}"
+            );
+            assert!(!is_allowed_navigation_url(bad));
+        }
+        assert!(is_allowed_navigation_url("https://[::1]:443/a"));
+    }
+
+    #[test]
+    fn log_sanitizer_removes_userinfo_and_avoids_raw_input() {
+        for input in [
+            "https://demo:placeholder@example.invalid/p?q=1#frag",
+            "https://demo@example.invalid/p",
+        ] {
+            assert_eq!(sanitize_url_for_log(input), "https://example.invalid/p");
+        }
+        assert_eq!(
+            sanitize_url_for_log(&format!("{}é", "x".repeat(79))),
+            "[invalid URL]"
+        );
+        assert_eq!(
+            sanitize_url_for_log("data:text/plain,example"),
+            "[redacted URL]"
+        );
+        assert_eq!(sanitize_url_for_log("about:blank"), "about:blank");
     }
 }

@@ -2,21 +2,19 @@
 
 # Chrome-Rust
 
-**Лёгкий браузер для Windows 10/11 на Rust и Microsoft Edge WebView2**
+**Проект браузера для Windows 10/11 на Rust и Microsoft Edge WebView2**
 
 [![CI](https://github.com/ytkajjj-lang/CHROME-RUST/actions/workflows/ci.yml/badge.svg)](https://github.com/ytkajjj-lang/CHROME-RUST/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/ytkajjj-lang/CHROME-RUST?include_prereleases&sort=semver)](https://github.com/ytkajjj-lang/CHROME-RUST/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Нативная панель управления на Win32 + отдельный WebView2 на каждую загруженную вкладку.
-Общий профиль приложения хранится в `%LOCALAPPDATA%\ChromeRust` отдельно от других браузеров.
+Цель проекта: панель Win32 и отдельный WebView2 на каждую загруженную вкладку.
 
 </div>
 
-> **Статус:** проект в активной разработке. Актуальные результаты проверок и известные
-> ограничения публикуются в [TEST_REPORT.md](TEST_REPORT.md) и [CHANGELOG.md](CHANGELOG.md).
+> **Статус: каркас, не готовый браузер.** В этом дереве есть тестируемый разбор адресов и поиска; двоичный файл выводит `bootstrap` и завершается. Окно и WebView2-контроллер пока не реализованы. [Проверки](TEST_REPORT.md) · [План](CHANGELOG.md).
 
-## Возможности
+## Возможности будущего браузера (план)
 
 - Тёмная нативная панель: вкладки, адресная строка, назад/вперёд/обновить, закладки, загрузки, блокировка рекламы.
 - Отдельный контроллер WebView2 на вкладку; скрытые вкладки не мешают фоновому звуку YouTube.
@@ -25,7 +23,9 @@
 - Приостановка скрытых вкладок средствами движка (`TrySuspend`) и ручная полная выгрузка с предупреждением.
 - Штатные загрузки WebView2 (`DownloadStarting` / `DownloadOperation`): панель `Ctrl+J`, пауза, возобновление, отмена, скорость.
 - Блокировка рекламных запросов по локальным правилам с исключениями для сайтов.
-- Никаких заглушек: проверки выполняются на собранном EXE с настоящим WebView2 Runtime.
+- Приёмка готового браузера на Windows с реальным WebView2 Runtime.
+
+Разбор адресной строки выполняется локально: доменоподобный IDN (например, `что.где`) распознаётся по синтаксису без обращения к DNS; строка с пробелами, например `что. где`, передаётся в поиск.
 
 ## Требования для сборки
 
@@ -57,7 +57,7 @@ cargo build --release
 .\target\release\chrome-rust.exe
 ```
 
-Готовый файл: `target\release\chrome-rust.exe`.
+Путь при успешной сборке на Windows: `target\release\chrome-rust.exe`. Сейчас это консольный каркас, а не работающий браузер.
 
 ### Если Windows SDK или MSVC не найдены автоматически
 
@@ -76,7 +76,7 @@ rustflags = [
 а каталог с `link.exe` добавить в пользовательский `PATH`. В репозитории эти машинно-зависимые
 настройки не хранятся; GitHub Actions использует штатный образ `windows-latest`.
 
-## Горячие клавиши
+## Запланированные горячие клавиши
 
 | Клавиши | Действие |
 |---|---|
@@ -91,7 +91,7 @@ rustflags = [
 | `Ctrl+D` | Добавить / убрать закладку |
 | `Ctrl+B` | Меню закладок |
 
-## Архитектура
+## Целевая архитектура (не перечень существующих файлов)
 
 ```mermaid
 flowchart TB
@@ -125,7 +125,7 @@ flowchart TB
 - [DEEPSEEK.md](DEEPSEEK.md) — техническое задание.
 - [RENDERING.md](RENDERING.md) — схема пути «страница → кадр» и план приёмки.
 - [CHANGELOG.md](CHANGELOG.md) — история версий.
-- `TEST_REPORT.md` — реальные результаты проверок (публикуется после выполнения).
+- [TEST_REPORT.md](TEST_REPORT.md) — выполненные проверки и их ограничения.
 
 ## Лицензия
 

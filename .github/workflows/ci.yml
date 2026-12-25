@@ -47,6 +47,9 @@ jobs:
     name: Сборка Release EXE
     needs: quality
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+      artifact_name: ${{ steps.package.outputs.artifact_name }}
     steps:
       - name: Получение исходников
         uses: actions/checkout@v4
@@ -61,26 +64,30 @@ jobs:
         run: cargo build --release --locked
 
       - name: Подготовка артефакта
+        id: package
         shell: pwsh
         run: |
           $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
-          $dist = "dist/Chrome-Rust-$version-windows-x64"
+          if ([string]::IsNullOrWhiteSpace($version)) { throw "Cargo version not found" }
+          $artifactName = "Chrome-Rust-$version-windows-x64"
+          $dist = "dist/$artifactName"
           New-Item -ItemType Directory -Force $dist | Out-Null
           Copy-Item target/release/chrome-rust.exe "$dist/chrome-rust.exe"
           Copy-Item README.md, CHANGELOG.md, LICENSE "$dist/"
           if (Test-Path TEST_REPORT.md) { Copy-Item TEST_REPORT.md "$dist/" }
-          Compress-Archive -Path "$dist/*" -DestinationPath "dist/Chrome-Rust-$version-windows-x64.zip" -Force
+          Compress-Archive -Path "$dist/*" -DestinationPath "${dist}.zip" -Force
           $exe = Get-Item "$dist/chrome-rust.exe"
           $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash
           "EXE: $($exe.Length) bytes`nSHA256(EXE): $hash" | Set-Content dist/checksums.txt
-          "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "artifact_name=$artifactName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: Загрузка артефакта
         uses: actions/upload-artifact@v4
         with:
-          name: Chrome-Rust-${{ env.VERSION }}-windows-x64
+          name: ${{ steps.package.outputs.artifact_name }}
           path: |
-            dist/Chrome-Rust-${{ env.VERSION }}-windows-x64.zip
+            dist/${{ steps.package.outputs.artifact_name }}.zip
             dist/checksums.txt
           if-no-files-found: error
 
@@ -93,10 +100,20 @@ jobs:
       - name: Получение исходников
         uses: actions/checkout@v4
 
+      - name: Проверка тега версии
+        shell: bash
+        env:
+          CARGO_VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          if [[ -z "$CARGO_VERSION" || "$GITHUB_REF_NAME" != "v$CARGO_VERSION" ]]; then
+            printf 'Tag %s does not match Cargo version %s\n' "$GITHUB_REF_NAME" "$CARGO_VERSION" >&2
+            exit 1
+          fi
+
       - name: Загрузка артефактов сборки
         uses: actions/download-artifact@v4
         with:
-          name: Chrome-Rust-${{ github.ref_name }}-windows-x64
+          name: ${{ needs.build.outputs.artifact_name }}
           path: dist
 
       - name: Извлечение заметок версии из CHANGELOG.md
@@ -119,7 +136,7 @@ jobs:
           name: Chrome-Rust ${{ github.ref_name }}
           body_path: release-notes.md
           files: |
-            dist/Chrome-Rust-${{ github.ref_name }}-windows-x64.zip
+            dist/${{ needs.build.outputs.artifact_name }}.zip
             dist/checksums.txt
           fail_on_unmatched_files: true
           draft: false
