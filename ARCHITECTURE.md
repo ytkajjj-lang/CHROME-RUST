@@ -22,11 +22,11 @@ CEF UI callbacks и Win32 messages → короткие типизированн
 
 ## Ресурсы, формы и данные
 
-- Один CEF context, отдельные живые browser instances только после ленивой активации. Никакой автоматической выгрузки по таймеру или artificially injected JS в сайты. Ручная выгрузка требует consent, повторяет проверку активных загрузок и уважает beforeunload.
+- Один CEF context, отдельные живые browser instances только после ленивой активации. При минимизации сохраняется последний пригодный native viewport; icon-sized geometry не отправляется живому CEF child и не уничтожает scroll anchor. Никакой автоматической выгрузки по таймеру или вставки JS в сайты. Ручная выгрузка требует consent, повторяет проверку активных загрузок и уважает beforeunload.
 - Layout cache хранит последнее геометрическое/visibility состояние точного HWND. Отдельный deterministic план на 30 вкладок и 120 повторов выявил 3 720 прежних redundant parent writes против 0 неизменных в новом варианте (120 при изменении). Это счёт операций, а не FPS benchmark.
 - Кэш сглаженных глифов ограничен 192 вариантами максимум 96 px; шрифты Windows делятся между controls и обновляются при изменении DPI, не создаются для каждой перерисовки. Per-view home history ограничена 96 документами и 512 КиБ, сохраняет identity в пределах навигации только этой вкладки. Нет бесконтрольного глобального роста.
 - Сессия и отдельный opt-in history хранятся локально. Bounded writer с финальным commit barrier. Theme import читает только выбранный regular файл ≤4096 bytes; экспортирует только цвета, не путь профиля, cookies, историю или account data.
-- Browser transport/permissions/downloads остаются в стандартном Chromium sandbox. Очистка cookies и cache — две отдельные, явно подтверждённые операции в текущем context, результат по native callback.
+- Browser transport/permissions/downloads остаются в стандартном Chromium sandbox. Отдельные локальные DevTools browser IDs имеют собственный LifeSpanHandler; завершение родительской вкладки ждёт OnBeforeClose инспектора, CEF shutdown ждёт освобождения всех дополнительных browser refs. Очистка cookies и cache — две отдельные, явно подтверждённые операции в текущем context, результат по native callback.
 - Update checker не получает список личных браузерных данных и не загружает произвольные адреса. Только pinned channel, SemVer, exact release/architecture/checksum и явный переход к релизу.
 
 ## Ревизия структуры beta.5

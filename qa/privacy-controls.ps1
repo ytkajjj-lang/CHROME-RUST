@@ -114,7 +114,7 @@ function Close-One([System.Diagnostics.Process]$Process,[IntPtr]$Window) {
     [ChromeRustQaWin32]::ClosePrivacyHost($Window,[uint32]$Process.Id)
     if (!$Process.WaitForExit($TimeoutSeconds*1000)) { throw 'Owned privacy browser did not exit normally.' }
     $Process.Refresh()
-    if ($Process.ExitCode -ne 0) { throw 'Owned privacy process had nonzero exit.' }
+    if ($Process.ExitCode -ne 0) { throw "Owned privacy process had nonzero exit: $($Process.ExitCode)." }
 }
 function Start-One([string]$Profile,[string]$Downloads,[bool]$Fresh) {
     if (!(($Profile -eq $profileA -and $Downloads -eq $downloadsA) -or ($Profile -eq $profileB -and $Downloads -eq $downloadsB))) { throw 'Unexpected browser profile path pair.' }
@@ -204,26 +204,26 @@ try {
     Close-Privacy $Browser $rootA
     Record-Step $step 'PASS' @{plaintext_http=$true;failed_load_neutral=$true;trusted_https='NOT_RUN';pending_blob_security_diagnostic='NOT_RUN'}
 
-    $step='ordinary DevTools request, exact associated owned local inspector if identifiable'
+    $step='ordinary local DevTools CEF association and shutdown while inspector remains open'
     Navigate-Local $Browser $rootA '/one' '/render-ready'
     Open-Privacy $Browser $rootA
     [ChromeRustQaWin32]::PostPrivacyAction($rootA,$ownerA,'devtools')
-    Wait-Until $Browser 'explicit DevTools request dispatched' { [ChromeRustQaWin32]::SecurityStatus($rootA,$ownerA) -eq 'Запрошен штатный локальный DevTools текущей вкладки.' }
-    $end=(Get-Date).AddSeconds(12);$inspector=[IntPtr]::Zero
+    # The app only publishes this status after the pinned UI-thread ShowDevTools
+    # call returns HasDevTools and the dedicated InspectorLife registered the
+    # exact opener's auxiliary browser. Mere request dispatch is not a pass.
+    Wait-Until $Browser 'CEF confirmed actual associated local DevTools' { [ChromeRustQaWin32]::SecurityStatus($rootA,$ownerA) -eq 'CEF подтвердил локальный DevTools текущей вкладки.' }
+    $devtoolsOutcome='NOT_PROVEN';$end=(Get-Date).AddSeconds(2)
     while ((Get-Date) -lt $end) {
         $inspector=[ChromeRustQaWin32]::FindFixtureDevTools($rootA,$ownerA,($base+'/one'))
-        if ($inspector -ne [IntPtr]::Zero) { break }
-        Start-Sleep -Milliseconds 200
+        if ($inspector -ne [IntPtr]::Zero) { $devtoolsOutcome='PASS';break }
+        Start-Sleep -Milliseconds 125
     }
-    if ($inspector -ne [IntPtr]::Zero) {
-        [ChromeRustQaWin32]::CloseFixtureDevTools($rootA,$ownerA,($base+'/one'),$inspector)
-        Wait-Until $Browser 'exact fixture inspector closed' { [ChromeRustQaWin32]::FindFixtureDevTools($rootA,$ownerA,($base+'/one')) -eq [IntPtr]::Zero }
-        $devtoolsOutcome='PASS'
-    } else { $devtoolsOutcome='NOT_PROVEN' }
-    Record-Step $step $devtoolsOutcome @{native_request_dispatched=$true;local_inspector_associated=($devtoolsOutcome -eq 'PASS');remote_endpoint_used=$false}
-    # If the inspector caption was not recognized, do not click or close an
-    # ambiguous window. Close the verified host normally; CEF owns teardown.
+    Record-Step 'exact owned inspector native caption if identifiable' $devtoolsOutcome @{cef_association_confirmed=$true;local_native_caption_associated=($devtoolsOutcome -eq 'PASS');remote_endpoint_used=$false}
+    # Deliberately do not dismiss the inspector. Its owner must be able to close
+    # normally with the auxiliary browser live; CEF OnBeforeClose must drain
+    # both lifetimes before CefShutdown. Nonzero exit is a hard regression.
     Close-One $Browser $rootA
+    Record-Step $step 'PASS' @{cef_association_confirmed=$true;normal_exit_code=0;inspector_left_for_owner_shutdown=$true}
     Read-SessionA
 
     $step='real A restart does not recover marker; bookmark/session and download marker stay intact'
@@ -240,7 +240,7 @@ try {
     Navigate-Local $restartB $newRootB '/one' '/render-ready'
     Close-One $restartB $newRootB
     Record-Step $step 'PASS' @{marker_present=$true;profile_isolation=$true}
-    [pscustomobject]@{status='PASS';required='cookie deletion/flush, restart isolation, separate cache callback, HTTP/neutral diagnostics';optional_cache_wire=$cacheOutcome;optional_devtools_association=$devtoolsOutcome;steps=$steps.ToArray();note='Only local synthetic marker presence is recorded. NOT_PROVEN means no claim of native effect/window association. No user profile, external URL, remote debugger or cookie values.'}|ConvertTo-Json -Depth 6|Set-Content -LiteralPath $evidence -Encoding utf8
+    [pscustomobject]@{status='PASS';required='cookie deletion/flush, restart isolation, separate cache callback, HTTP/neutral diagnostics, CEF DevTools association and normal owner shutdown';optional_cache_wire=$cacheOutcome;optional_devtools_association=$devtoolsOutcome;steps=$steps.ToArray();note='Only local synthetic marker presence is recorded. NOT_PROVEN means no claim of native effect/window association. No user profile, external URL, remote debugger or cookie values.'}|ConvertTo-Json -Depth 6|Set-Content -LiteralPath $evidence -Encoding utf8
 } catch {
     $steps.Add([pscustomobject]@{test=$step;result='FAIL';error=$_.Exception.Message})
     [pscustomobject]@{status='FAIL';optional_cache_wire=$cacheOutcome;optional_devtools_association=$devtoolsOutcome;steps=$steps.ToArray()}|ConvertTo-Json -Depth 6|Set-Content -LiteralPath $evidence -Encoding utf8

@@ -36,8 +36,15 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.send_response(302);self.send_header("Location","/one");self.end_headers();return
         if path in ("/one","/two","/guard","/invalid","/opaque"):
             label=path[1:]
-            body=(f"<!doctype html><title>Fixture {label}</title><main id='page'>{label}</main>"
+            body=(f"<!doctype html><title>Fixture {label}</title><main id='page' style='font: bold 28px sans-serif; margin:48px'>{label}</main>"
                   f"<script>if(document.getElementById('page').textContent==='{label}')fetch('/rendered/{label}/{token}')</script>").encode()
+            if label=="one":
+                # Only test-specific, trusted F9 or Ctrl+L. Never collect
+                # arbitrary input or text; the fixture is loopback-only.
+                body+=("<script>document.addEventListener('click',e=>{if(e.isTrusted)fetch('/rendered/page-gesture/"+token+"')});"
+                       "document.addEventListener('keydown',e=>{if(!e.isTrusted)return;"
+                       "if(e.code==='F9')fetch('/rendered/key-probe/"+token+"');"
+                       "if(e.ctrlKey&&e.code==='KeyL')fetch('/rendered/shortcut-leaked/"+token+"')});</script>").encode()
             if label=="guard":
                 body+=("<script>document.addEventListener('click',()=>{window.onbeforeunload=e=>{e.preventDefault();e.returnValue='';};fetch('/rendered/gesture/"+token+"');},{once:true})</script>").encode()
             if label=="opaque":
@@ -92,25 +99,69 @@ def process_role(pid):
     # CrRendererMain. Require this exact engine marker or renderer argv, and
     # still require the real kernel seccomp/NoNewPrivs checks below.
     renderer=b"--type=renderer" in argv or comm=="CrRendererMain"
+    if not renderer:
+        # Some native thread names are visible via task/comm, even when a
+        # forked zygote child retains the original process name.
+        for task in Path(f"/proc/{pid}/task").iterdir():
+            try:
+                if (task/"comm").read_text().strip()=="CrRendererMain":
+                    renderer=True
+                    comm="CrRendererMain"
+                    break
+            except (FileNotFoundError,PermissionError,ProcessLookupError):pass
     return argv,comm,renderer
-def sandbox_status(root):
-    verified=[]
+def renderer_contexts(log):
+    # Only an exact, native CEF RenderProcessHandler event for a main-frame
+    # V8 context is eligible; page JavaScript never produces this marker.
+    latest={}
+    for pid,browser in re.findall(r"^preview-renderer-context pid=(\d+) browser=(\d+)$",log,re.M):
+        if int(pid)>0 and int(browser)>0:
+            latest[int(browser)]=int(pid)
+    return latest
+def unique_renderer_mapping(contexts,descendants):
+    if not contexts:return None
+    mapped={}
+    for browser,ns_pid in contexts.items():
+        matches=[]
+        for host_pid,status in descendants.items():
+            try:ids=tuple(map(int,status["NSpid"].split()))
+            except (KeyError,ValueError):continue
+            if ids and ids[0]==host_pid and ids[-1]==ns_pid:
+                matches.append((host_pid,ids))
+        # Never choose arbitrarily between identical inner PIDs in distinct
+        # namespaces, or between a vanished context and another OS process.
+        if len(matches)!=1:return None
+        host_pid,ids=matches[0]
+        if host_pid not in mapped:
+            mapped[host_pid]={"nspid":ids,"browsers":[]}
+        mapped[host_pid]["browsers"].append(browser)
+    return mapped
+def sandbox_status(root,contexts):
+    descendants={}
     for p in children(root):
+        try:descendants[p]=fields(p)
+        except (FileNotFoundError,PermissionError,ProcessLookupError):continue
+    mapping=unique_renderer_mapping(contexts,descendants)
+    if mapping is None:return None
+    broker=fields(root)
+    verified=[]
+    for p,identity in mapping.items():
         try:
-            cmd,comm,renderer=process_role(p)
-            if not renderer: continue
-            status,broker=fields(p),fields(root)
+            cmd=Path(f"/proc/{p}/cmdline").read_bytes().split(b"\0")
+            status=descendants[p]
             if b"--no-sandbox" in cmd:raise RuntimeError("unsandboxed renderer switch")
             added=int(status["Seccomp_filters"])>int(broker["Seccomp_filters"])
             if int(status["Seccomp"])!=2 or int(status["NoNewPrivs"])!=1 or not added:
                 return None
-            verified.append({"renderer_identity":"argv" if b"--type=renderer" in cmd else comm,
+            verified.append({"renderer_identity":"CEF native main-frame context + unique descendant NSpid",
+                             "host_pid":p,"nspid":identity["nspid"],"browser_ids":identity["browsers"],
                              "renderer_seccomp":2,"renderer_no_new_privs":1,
                              "renderer_filters":int(status["Seccomp_filters"]),"browser_filters":int(broker["Seccomp_filters"])})
-        except (FileNotFoundError,PermissionError,ProcessLookupError): continue
+        except (FileNotFoundError,PermissionError,ProcessLookupError,KeyError,ValueError):return None
     return {"verified_renderers":verified} if verified else None
 
-result={"target":"Linux x86_64/X11","binary":binary.name,"passed":[]}
+result={"target":"Linux x86_64/X11","binary":binary.name,"passed":[],
+        "shortcut_passed":[],"shortcut_failures":{},"required_gate_failures":[],"mouse_fallbacks":[]}
 with tempfile.TemporaryDirectory(prefix="chrome-rust-native-") as tmp:
     root=Path(tmp); runtime=root/"runtime"; runtime.mkdir(mode=0o700)
     # Whitelist only X11, locale and executable lookup from the caller.
@@ -119,7 +170,7 @@ with tempfile.TemporaryDirectory(prefix="chrome-rust-native-") as tmp:
     env={k:os.environ[k] for k in ("DISPLAY","XAUTHORITY","PATH","LANG","LC_ALL","TZ") if k in os.environ}
     env.update(XDG_DATA_HOME=str(root/"data"),XDG_CACHE_HOME=str(root/"cache"),
                XDG_CONFIG_HOME=str(root/"config"),XDG_RUNTIME_DIR=str(runtime),HOME=tmp,
-               CHROME_RUST_PREVIEW_TRACE="1")
+               CHROME_RUST_PREVIEW_TRACE="1",CHROME_RUST_PREVIEW_TRACE_SHORTCUT_PROBE="1")
     plain=http.server.ThreadingHTTPServer(("127.0.0.1",0),Fixture)
     https=http.server.ThreadingHTTPServer(("127.0.0.1",0),Fixture)
     subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-keyout",str(root/"key.pem"),"-out",str(root/"cert.pem"),"-days","1","-subj","/CN=localhost","-addext","subjectAltName=IP:127.0.0.1"],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -127,13 +178,18 @@ with tempfile.TemporaryDirectory(prefix="chrome-rust-native-") as tmp:
     https.socket=ctx.wrap_socket(https.socket,server_side=True)
     for server in (plain,https):threading.Thread(target=server.serve_forever,daemon=True).start()
     base="http://127.0.0.1:"+str(plain.server_address[1])
-    proc=None;log=None;wid=None
+    proc=None;log=None;wid=None;log_offset=0
+    def current_log():
+        with (a.evidence/"browser.log").open("rb") as source:
+            source.seek(log_offset)
+            return source.read().decode(errors="replace")
     def trace_count(event):
         try:return (a.evidence/"browser.log").read_text(errors="replace").count("preview-event "+event+"\n")
         except FileNotFoundError:return 0
     def start():
-        global proc,log,wid
+        global proc,log,wid,log_offset
         log=(a.evidence/"browser.log").open("a")
+        log_offset=(a.evidence/"browser.log").stat().st_size
         before=trace_count("browser-created")
         activation_before=trace_count("window-activated")
         proc=subprocess.Popen([str(binary)],cwd=tmp,env=env,stdout=log,stderr=log,start_new_session=True)
@@ -152,6 +208,61 @@ with tempfile.TemporaryDirectory(prefix="chrome-rust-native-") as tmp:
             capture("xdotool","windowfocus","--sync",wid)
         wait(lambda:trace_count("browser-created")>before,"native window mapped but first BrowserView never completed creation")
     def key(seq):capture("xdotool","key","--clearmodifiers",seq)
+    def client_rect():
+        raw=subprocess.run(["xwininfo","-id",wid],capture_output=True,text=True,
+                           check=True,timeout=8,env={**os.environ,"LC_ALL":"C"}).stdout
+        return parse_client_geometry(raw)
+    def click_local(rect):
+        ox,oy,ow,oh=client_rect()
+        x,y,w,h=rect
+        absolute=(ox+x,oy+y,w,h)
+        assert rect_inside(absolute,(ox,oy,ow,oh)),f"native control outside owned client: {rect}"
+        capture("xdotool","mousemove","--sync",str(ox+x+w//2),str(oy+y+h//2),"click","1")
+    def controls():
+        bounds={}
+        for line in current_log().splitlines():
+            if line=="preview-event tabs-reset":
+                bounds={k:v for k,v in bounds.items() if k[0] not in (0,10,11)}
+            m=re.fullmatch(r"preview-control-bounds (\d+) (\d+) (-?\d+) (-?\d+) (\d+) (\d+)",line)
+            if m:
+                cmd,tab,x,y,w,h=map(int,m.groups())
+                bounds[(cmd,tab)]=(x,y,w,h)
+        return bounds
+    def click_button(command):
+        rect=wait(lambda:controls().get((command,0)),f"missing laid-out native button {command}",8)
+        click_local(rect)
+    def click_tab(index):
+        def rect():
+            tabs=sorted((r for (cmd,tab),r in controls().items() if cmd==0 and tab),key=lambda r:r[0])
+            return tabs[index-1] if len(tabs)>=index else None
+        click_local(wait(rect,f"missing laid-out native tab {index}",8))
+    def click_page():
+        def rect():
+            rows=re.findall(r"^preview-page-bounds (\d+) (-?\d+) (-?\d+) (\d+) (\d+) drawn=1 focusable=\d+ focus=\d+$",current_log(),re.M)
+            return tuple(map(int,rows[-1][1:])) if rows else None
+        click_local(wait(rect,"BrowserView has no positively sized drawn native area",8))
+    def close_window():
+        # EWMH/WM_DELETE_WINDOW on only the owned window, never windowkill.
+        capture("xdotool","windowclose",wid)
+    def record_shortcut_failure(combo,error):
+        result["shortcut_failures"].setdefault(combo,str(error))
+    def record_shortcut_pass(combo):
+        if combo not in result["shortcut_passed"]:result["shortcut_passed"].append(combo)
+    def drive(combo,test,mouse,msg):
+        # A required shortcut must itself cause the measured transition. If
+        # it fails, run the real mouse equivalent to continue core coverage,
+        # record the failure, and still fail the complete acceptance at end.
+        if combo not in result["shortcut_failures"]:
+            key(combo)
+            try:
+                value=wait(test,msg+" via "+combo,6)
+                record_shortcut_pass(combo)
+                return value
+            except RuntimeError as err:
+                record_shortcut_failure(combo,err)
+        result["mouse_fallbacks"].append(combo)
+        mouse()
+        return wait(test,msg+" via native mouse control")
     def address_rect():
         matches=re.findall(r"^preview-address-bounds (-?\d+) (-?\d+) (\d+) (\d+)$",
                            (a.evidence/"browser.log").read_text(errors="replace"),re.M)
@@ -192,8 +303,13 @@ with tempfile.TemporaryDirectory(prefix="chrome-rust-native-") as tmp:
         wait(lambda:trace_count("address-shortcut")>routed,"Ctrl+L did not reach any native/browser shortcut callback",8)
         wait(lambda:trace_count("address-ready")>before,"Ctrl+L routed but did not focus the native address field",8)
     def edit_address(url,mouse=False):
-        if mouse:focus_address_mouse()
-        else:focus_address_shortcut()
+        if mouse or "ctrl+l" in result["shortcut_failures"]:
+            focus_address_mouse()
+        else:
+            try:focus_address_shortcut()
+            except RuntimeError as exc:
+                record_shortcut_failure("ctrl+l",exc)
+                focus_address_mouse()
         # Real XTEST key events, not direct setting of a CEF field.
         capture("xdotool","type","--clearmodifiers","--delay","15",url)
         time.sleep(.15)
@@ -207,7 +323,9 @@ with tempfile.TemporaryDirectory(prefix="chrome-rust-native-") as tmp:
     def quit(combo="ctrl+q"):
         global proc,log
         pids=children(proc.pid)
-        key(combo);assert proc.wait(timeout=20)==0
+        fallback={"ctrl+q":close_window,"ctrl+w":lambda:click_button(9),"ctrl+Return":lambda:click_button(11)}[combo]
+        drive(combo,lambda:proc.poll() is not None,fallback,"normal process exit")
+        assert proc.returncode==0
         wait(lambda:not any(Path(f"/proc/{p}").exists() and fields(p).get("State","").strip()[:1]!="Z" for p in pids),"CEF children did not exit",8)
         log.close();proc=log=None
     try:
@@ -224,34 +342,56 @@ with tempfile.TemporaryDirectory(prefix="chrome-rust-native-") as tmp:
             # Only the owned fixture window, after real rendering. Evidence
             # capture does not replace or satisfy any navigation assertion.
             try:
-                subprocess.run(["xwd","-id",wid,"-silent","-out",str(a.evidence/"rendered-fixture.xwd")],
+                subprocess.run(["xwd","-id",wid,"-screen","-silent","-out",str(a.evidence/"rendered-fixture.xwd")],
                                check=False,timeout=8,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             except (OSError,subprocess.SubprocessError):pass
         # Independent acceptance: mouse navigation cannot masquerade as a
         # passed Ctrl+L. Require the exact shortcut to route AND focus.
-        focus_address_shortcut()
-        result["passed"].append("Ctrl+L independently routed and focused native address")
-        result["sandbox"]=wait(lambda:sandbox_status(proc.pid),"renderer did not positively demonstrate additional sandbox filters")
-        result["passed"].append("sandbox evidence from own renderer")
-        key("ctrl+t");wait(lambda:title("2/2"),"new second tab missing")
+        try:
+            click_page()
+            wait(lambda:seen("page-gesture"),"real mouse click did not reach fixture page",8)
+            result["passed"].append("trusted mouse gesture reached renderer content")
+            key("F9")
+            wait(lambda:seen("key-probe"),"trusted F9 did not reach focused fixture renderer",8)
+            result["passed"].append("trusted non-chrome F9 reached renderer content")
+        except RuntimeError as exc:
+            result["required_gate_failures"].append(str(exc))
+        try:
+            focus_address_shortcut()
+            record_shortcut_pass("ctrl+l")
+            result["passed"].append("Ctrl+L independently routed and focused native address")
+        except RuntimeError as exc:
+            record_shortcut_failure("ctrl+l",exc)
+        result["ctrl_l_reached_page"]=bool(seen("shortcut-leaked"))
+        try:
+            result["sandbox"]=wait(lambda:sandbox_status(proc.pid,renderer_contexts(current_log())),
+                                   "no unambiguous own CEF renderer NSpid with additional sandbox filters",15)
+            result["passed"].append("sandbox evidence from own renderer")
+        except RuntimeError as exc:
+            result["required_gate_failures"].append(str(exc))
+            result["renderer_contexts"]=renderer_contexts(current_log())
+            # Continue only this own loopback fixture, with unchanged browser
+            # sandbox settings. The required proof remains a blocking failure.
+
+        drive("ctrl+t",lambda:title("2/2"),lambda:click_button(4),"new second tab missing")
         navigate(base+"/two");wait(lambda:seen("two") and title("Fixture two"),"second renderer page missing")
-        key("ctrl+shift+Tab");wait(lambda:title("1/2") and title("Fixture one"),"first tab not retained")
-        key("ctrl+Tab");wait(lambda:title("2/2") and title("Fixture two"),"second tab selection failed")
+        drive("ctrl+shift+Tab",lambda:title("1/2") and title("Fixture one"),lambda:click_tab(1),"first tab not retained")
+        drive("ctrl+Tab",lambda:title("2/2") and title("Fixture two"),lambda:click_tab(2),"second tab selection failed")
         navigate(base+"/one");wait(lambda:title("Fixture one"),"in-tab navigation failed")
-        key("alt+Left");wait(lambda:title("Fixture two"),"engine Back failed")
-        key("alt+Right");wait(lambda:title("Fixture one"),"engine Forward failed")
-        old=seen("one");key("ctrl+r");wait(lambda:seen("one")>old,"reload did not repeat JS")
+        drive("alt+Left",lambda:title("Fixture two"),lambda:click_button(1),"engine Back failed")
+        drive("alt+Right",lambda:title("Fixture one"),lambda:click_button(2),"engine Forward failed")
+        old=seen("one");drive("ctrl+r",lambda:seen("one")>old,lambda:click_button(3),"reload did not repeat JS")
         result["passed"] += ["2 live tabs","back/forward/reload"]
         # Additional third tab is a real HTTPS connection to an untrusted
         # local server. Confirm TLS reached the local listener, but no HTTP/JS.
-        key("ctrl+t");wait(lambda:title("3/3"),"TLS fixture tab missing")
+        drive("ctrl+t",lambda:title("3/3"),lambda:click_button(4),"TLS fixture tab missing")
         attempts=[]
         def notice(_sock,_name,_ctx): attempts.append(True)
         ctx.set_servername_callback(notice)
         navigate(f"https://127.0.0.1:{https.server_address[1]}/invalid");wait(lambda:attempts,"TLS endpoint not contacted")
         time.sleep(2)
         assert not requests["/invalid"] and not seen("invalid")
-        key("ctrl+w");wait(lambda:title("2/2") and title("Fixture one"),"closing the TLS tab affected another tab or window")
+        drive("ctrl+w",lambda:title("2/2") and title("Fixture one"),lambda:click_button(9),"closing the TLS tab affected another tab or window")
         result["passed"].append("untrusted loopback TLS rejected")
         navigate(base+"/two");wait(lambda:title("Fixture two"),"second fixture unavailable before restart")
         quit()
@@ -262,10 +402,10 @@ with tempfile.TemporaryDirectory(prefix="chrome-rust-native-") as tmp:
         start();wait(lambda:title("2/2") and seen("two")>old,"two-tab session failed to restore")
         # Make both restored views genuinely live, not just model entries.
         old_one=seen("one")
-        key("ctrl+shift+Tab");wait(lambda:title("Fixture one") and seen("one")>old_one,"restored first view not live")
-        key("ctrl+Tab");wait(lambda:title("Fixture two"),"restored second view not selectable")
+        drive("ctrl+shift+Tab",lambda:title("Fixture one") and seen("one")>old_one,lambda:click_tab(1),"restored first view not live")
+        drive("ctrl+Tab",lambda:title("Fixture two"),lambda:click_tab(2),"restored second view not selectable")
         navigate(base+"/guard");wait(lambda:title("Fixture guard") and seen("guard"),"guard fixture missing")
-        capture("xdotool","mousemove","--window",wid,"420","320","click","1")
+        click_page()
         wait(lambda:seen("gesture"),"beforeunload lacked an actual trusted input gesture")
 
         # A foreground guard must cancel before another CEF view is requested
@@ -273,25 +413,25 @@ with tempfile.TemporaryDirectory(prefix="chrome-rust-native-") as tmp:
         one_before,guard_before=seen("one"),seen("guard")
         probe_before=requests["/blocked-submit"]
         edit_address(base+"/blocked-submit")
-        key("ctrl+q");wait(lambda:title("Подтвердите выход"),"quit skipped the foreground beforeunload guard")
-        key("Return");key("ctrl+t");key("ctrl+Tab")
+        drive("ctrl+q",lambda:title("Подтвердите выход"),close_window,"quit skipped the foreground beforeunload guard")
+        key("Return");key("ctrl+t");key("ctrl+Tab");click_button(4)
         time.sleep(.5)
         assert title("Подтвердите выход") and requests["/blocked-submit"]==probe_before
-        key("Escape");wait(lambda:title("2/2") and title("Fixture guard"),"quit cancellation did not retain active view")
-        key("ctrl+shift+Tab");wait(lambda:title("1/2") and title("Fixture one"),"other live view was lost on cancel")
-        key("ctrl+Tab");wait(lambda:title("2/2") and title("Fixture guard"),"guard no longer selectable after cancel")
+        drive("Escape",lambda:title("2/2") and title("Fixture guard"),lambda:click_button(10),"quit cancellation did not retain active view")
+        drive("ctrl+shift+Tab",lambda:title("1/2") and title("Fixture one"),lambda:click_tab(1),"other live view was lost on cancel")
+        drive("ctrl+Tab",lambda:title("2/2") and title("Fixture guard"),lambda:click_tab(2),"guard no longer selectable after cancel")
         assert seen("guard")==guard_before and seen("one")==one_before
 
         # A later (background) guard must stop the serial exit too. CEF already
         # retired the unguarded view, so that preserved session entry reopens
         # from its URL instead of being stranded in ready-to-close.
-        key("ctrl+shift+Tab");wait(lambda:title("Fixture one"),"first view not selectable")
-        key("ctrl+q");wait(lambda:title("Подтвердите выход") and title("Fixture guard"),"background beforeunload not routed")
-        key("Escape");wait(lambda:title("2/2") and title("Fixture guard"),"background cancel did not reveal its view")
+        drive("ctrl+shift+Tab",lambda:title("Fixture one"),lambda:click_tab(1),"first view not selectable")
+        drive("ctrl+q",lambda:title("Подтвердите выход") and title("Fixture guard"),close_window,"background beforeunload not routed")
+        drive("Escape",lambda:title("2/2") and title("Fixture guard"),lambda:click_button(10),"background cancel did not reveal its view")
         assert seen("guard")==guard_before
-        key("ctrl+shift+Tab");wait(lambda:title("Fixture one") and seen("one")>one_before,"earlier retired view could not reopen")
-        key("ctrl+Tab");wait(lambda:title("Fixture guard"),"background guard was lost")
-        key("ctrl+q");wait(lambda:title("Подтвердите выход"),"explicit quit confirmation missing")
+        drive("ctrl+shift+Tab",lambda:title("Fixture one") and seen("one")>one_before,lambda:click_tab(1),"earlier retired view could not reopen")
+        drive("ctrl+Tab",lambda:title("Fixture guard"),lambda:click_tab(2),"background guard was lost")
+        drive("ctrl+q",lambda:title("Подтвердите выход"),close_window,"explicit quit confirmation missing")
         quit("ctrl+Return")
         session=json.loads(session_file.read_text())
         assert [t["url"] for t in session["tabs"]]==[base+"/one",base+"/guard"] and session["active"]==1
@@ -301,22 +441,22 @@ with tempfile.TemporaryDirectory(prefix="chrome-rust-native-") as tmp:
                              "explicit serial quit preserved full session"]
         old_guard,old_gesture=seen("guard"),seen("gesture")
         start();wait(lambda:title("2/2") and seen("guard")>old_guard and title("Fixture guard"),"full session not restored after explicit quit")
-        capture("xdotool","mousemove","--window",wid,"420","320","click","1")
+        click_page()
         wait(lambda:seen("gesture")>old_gesture,"restarted guard lacked trusted input")
         guard_before=seen("guard")
-        key("ctrl+w");wait(lambda:title("Подтвердите закрытие вкладки"),"missing native beforeunload prompt")
-        key("Escape");wait(lambda:title("2/2") and title("Fixture guard"),"cancel removed or reloaded the tab")
+        drive("ctrl+w",lambda:title("Подтвердите закрытие вкладки"),lambda:click_button(9),"missing native beforeunload prompt")
+        drive("Escape",lambda:title("2/2") and title("Fixture guard"),lambda:click_button(10),"cancel removed or reloaded the tab")
         assert seen("guard")==guard_before
-        key("ctrl+w");wait(lambda:title("Подтвердите закрытие вкладки"),"second confirmation not shown")
-        key("ctrl+Return");wait(lambda:title("1/1") and title("Fixture one"),"approved close did not preserve the first tab")
+        drive("ctrl+w",lambda:title("Подтвердите закрытие вкладки"),lambda:click_button(9),"second confirmation not shown")
+        drive("ctrl+Return",lambda:title("1/1") and title("Fixture one"),lambda:click_button(11),"approved close did not preserve the first tab")
         wait(lambda:[t["url"] for t in json.loads(session_file.read_text())["tabs"]]==[base+"/one"],"background save did not persist the one surviving tab")
         quit("ctrl+w") # last tab follows the regular window close path
         old=seen("one");start()
         wait(lambda:title("1/1") and seen("one")>old,"closed tab reappeared after restart")
         result["passed"] += ["normal exit + subprocess cleanup","two-tab session restart","beforeunload cancel + explicit accept","only surviving tab saved/restored","last tab closes window normally"]
-        key("ctrl+t");wait(lambda:title("2/2"),"transient fixture tab missing")
+        drive("ctrl+t",lambda:title("2/2"),lambda:click_button(4),"transient fixture tab missing")
         navigate(base+"/opaque");wait(lambda:title("Fixture opaque") and seen("opaque"),"opaque fixture missing")
-        capture("xdotool","mousemove","--window",wid,"420","320","click","1")
+        click_page()
         wait(lambda:seen("transient"),"same-origin blob fixture not rendered")
         time.sleep(.8)
         assert not title("OPAQUE_"+token)
@@ -325,6 +465,10 @@ with tempfile.TemporaryDirectory(prefix="chrome-rust-native-") as tmp:
         assert "OPAQUE_"+token not in session
         assert json.loads(session)["tabs"][-1]["url"]=="about:blank"
         result["passed"].append("temporary blob document title not disclosed or saved")
+        # A failed keyboard or sandbox probe is never silently downgraded by
+        # the successful mouse route or by subsequent core checks.
+        if result["shortcut_failures"] or result["required_gate_failures"]:
+            raise RuntimeError("required keyboard/sandbox/content-focus gates failed; core mouse results are reported separately")
     except BaseException as exc:
         # Everything below is limited to this test's own Xvfb window, temporary
         # XDG profile, loopback fixture and child processes. No full argv dumps,
@@ -339,7 +483,7 @@ with tempfile.TemporaryDirectory(prefix="chrome-rust-native-") as tmp:
                     subprocess.run(["import","-window",wid,str(a.evidence/"failed-window.png")],
                                    check=False,timeout=8,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
                 elif shutil.which("xwd"):
-                    subprocess.run(["xwd","-id",wid,"-silent","-out",str(a.evidence/"failed-window.xwd")],
+                    subprocess.run(["xwd","-id",wid,"-screen","-silent","-out",str(a.evidence/"failed-window.xwd")],
                                    check=False,timeout=8,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             except (OSError,subprocess.SubprocessError):pass
         if proc is not None:
@@ -350,7 +494,7 @@ with tempfile.TemporaryDirectory(prefix="chrome-rust-native-") as tmp:
                     argv,comm,renderer=process_role(pid)
                     role=next((x.decode(errors="replace") for x in argv if x.startswith(b"--type=")),"child")
                     info=fields(pid)
-                    child_states.append({"role":role,"comm":comm,"renderer_identity":renderer,**{k:info.get(k,"").strip() for k in ("State","Seccomp","Seccomp_filters","NoNewPrivs")}})
+                    child_states.append({"role":role,"comm":comm,"renderer_identity":renderer,**{k:info.get(k,"").strip() for k in ("State","Seccomp","Seccomp_filters","NoNewPrivs","NSpid")}})
                 except (OSError,ProcessLookupError):pass
             failure["child_states"]=child_states
         try:

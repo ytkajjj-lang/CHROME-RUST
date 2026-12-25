@@ -292,6 +292,16 @@ pub(super) unsafe extern "system" fn window_proc(
                 state.hwnd.set(NULL);
                 DefWindowProcW(hwnd, msg, w, l)
             }
+            // Win32 sends WM_SIZE with a tiny/icon client while minimized.
+            // Do not turn that into a real Chromium viewport resize: Chromium
+            // can reflow the document and irreversibly lose its scroll anchor.
+            WM_SIZE if w == SIZE_MINIMIZED => {
+                // The OS may rearrange descendant HWNDs during the state
+                // transition. Forget geometry without moving anything now;
+                // restore will force the real known client layout again.
+                state.invalidate_placements();
+                0
+            }
             WM_SIZE => {
                 state.relayout();
                 state.emit(Command::Resize);

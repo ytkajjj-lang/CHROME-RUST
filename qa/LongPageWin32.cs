@@ -177,6 +177,24 @@ public static class ChromeRustQaLongPage {
     public static bool Minimized(IntPtr root,uint owner){Host(root,owner);return IsIconic(root);}
     public static void Minimize(IntPtr root,uint owner){Host(root,owner);if(!ShowWindowAsync(root,6))throw new InvalidOperationException("Owned minimize failed");}
     public static void Restore(IntPtr root,uint owner){Host(root,owner);if(!ShowWindowAsync(root,9))throw new InvalidOperationException("Owned restore failed");}
+    // Exact previously recorded tab container while minimized. The root may
+    // have icon-sized geometry, but its CEF child's usable viewport must not.
+    public static long[] RetainedWhileMinimized(IntPtr root,uint owner,long container){
+        var old=DpiContext();try{
+            Host(root,owner);if(!IsIconic(root))throw new InvalidOperationException("Expected minimized root for retention probe");
+            IntPtr pane=new IntPtr(container);
+            if(!Owned(pane,owner)||GetParent(pane)!=root||ClassName(pane)!="ChromeRustTabContainer")
+                throw new InvalidOperationException("Exact prior tab container missing while minimized");
+            Rect pr,screen;if(!GetClientRect(pane,out pr)||!GetWindowRect(pane,out screen))throw new InvalidOperationException("Minimized tab geometry unavailable");
+            // Ancestor visibility can change on minimize. Check only actual
+            // bounds of the owned direct CEF child, without showing or moving it.
+            foreach(IntPtr child in Children(pane,owner)){
+                Rect r;if(GetWindowRect(child,out r)&&Math.Abs(r.Left-screen.Left)<=2&&Math.Abs(r.Top-screen.Top)<=2&&Math.Abs(r.W-pr.W)<=2&&Math.Abs(r.H-pr.H)<=2)
+                    return new long[]{container,pr.W,pr.H,r.W,r.H};
+            }
+            throw new InvalidOperationException("Native CEF child no longer fills retained minimized container "+pr.W+"x"+pr.H);
+        }finally{SetThreadDpiAwarenessContext(old);}
+    }
     // [active container HWND, page client width/height, root client width/height].
     // Exactly one visible direct tab container with a native widget filling it.
     public static long[] Pane(IntPtr root,uint owner){

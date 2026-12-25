@@ -38,7 +38,7 @@ function Capture([string]$Which,$Previous,[bool]$Marked,[bool]$Address,[bool]$Pa
             if([Math]::Abs([long]$r.width-$pane[1]) -gt 4 -or [Math]::Abs([long]$r.height-$pane[2]) -gt 4){throw "Renderer/native viewport mismatch: $($r.width)x$($r.height) vs $($pane[1])x$($pane[2])"}
             if($Marked){
                 $expected=if($Which -eq 'a'){7840}else{10640}
-                if($r.mark -ne 'set' -or !$r.trusted -or [Math]::Abs([long]$r.scroll-$expected) -gt 32){throw 'Trusted fixture scroll or form state missing.'}
+                if($r.mark -ne 'set' -or !$r.trusted -or [Math]::Abs([long]$r.scroll-$expected) -gt 32){throw "Trusted fixture scroll or form state missing (seq=$($r.seq), scroll=$($r.scroll), expected=$expected, mark=$($r.mark), trusted=$($r.trusted), viewport=$($r.width)x$($r.height))."}
                 if($Previous -and $Previous.mark -eq 'set' -and [Math]::Abs([long]$r.scroll-$Previous.scroll) -gt 4){throw 'Previously entered scroll position changed.'}
             }elseif($r.mark -ne 'empty'){throw 'Expected empty fresh fixture form.'}
             $proof=[pscustomobject]@{test=$step;which=$Which;page_id=$r.page_id;seq=[long]$r.seq;mark=$r.mark;scroll=[long]$r.scroll;container=$pane[0];width=$pane[1];height=$pane[2];root_width=$pane[3];root_height=$pane[4];panel=$Panel;address=$Address}
@@ -92,7 +92,22 @@ try {
     if($a.width -ne $a.root_width -or $a.height -ne $a.root_height){throw 'Fullscreen viewport does not fill window.'}
     $step='native F11 restore';[ChromeRustQaLongPage]::F11($root,$owner);$a=Capture 'a' $a $true $true $false
     if($a.width -ne $normal.width -or $a.height -ne $normal.height){throw 'Fullscreen restore did not restore viewport.'}
-    $step='minimize and restore';[ChromeRustQaLongPage]::Minimize($root,$owner);try{Wait-Until 'minimized' {[ChromeRustQaLongPage]::Minimized($root,$owner)};Start-Sleep -Milliseconds 500}finally{[ChromeRustQaLongPage]::Restore($root,$owner)}
+    $step='minimize and restore';$retained=[Collections.Generic.List[object]]::new()
+    [ChromeRustQaLongPage]::Minimize($root,$owner)
+    try {
+        Wait-Until 'minimized' {[ChromeRustQaLongPage]::Minimized($root,$owner)}
+        # Sample the exact previously visible native CEF viewport throughout
+        # the same interval. A 14x14 iconic window must not become page geometry.
+        for($i=0;$i -lt 4;$i++){
+            Start-Sleep -Milliseconds 125
+            $sample=[ChromeRustQaLongPage]::RetainedWhileMinimized($root,$owner,$a.container)
+            $retained.Add([pscustomobject]@{container=$sample[0];width=$sample[1];height=$sample[2];child_width=$sample[3];child_height=$sample[4]})
+            if($sample[1] -ne $a.width -or $sample[2] -ne $a.height -or $sample[3] -ne $a.width -or $sample[4] -ne $a.height){throw "Minimized CEF viewport collapsed from $($a.width)x$($a.height) to $($sample[1])x$($sample[2]), child $($sample[3])x$($sample[4])."}
+        }
+    } finally {
+        [ChromeRustQaLongPage]::Restore($root,$owner)
+        $steps.Add([pscustomobject]@{test='native minimized viewport observations';expected_width=$a.width;expected_height=$a.height;samples=$retained.ToArray()})
+    }
     Wait-Until 'restored' {-not [ChromeRustQaLongPage]::Minimized($root,$owner)};$a=Capture 'a' $a $true $true $false
     $step='return second document';[ChromeRustQaWin32]::SelectTab($root,$owner,'Fixture Long B');$b=Capture 'b' $b $true $true $false
     foreach($which in @('a','b')){if(@(Rows|Where-Object {$_.route -eq "/long-page-$which" -and $_.method -eq 'GET' -and $_.status -eq 200 -and $_.completed -eq $true}).Count -ne 1){throw 'Unexpected document reload.'}}

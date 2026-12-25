@@ -2,6 +2,7 @@
 //! Chromium: hide the container, never suspend or capture playback.
 use super::TabClient;
 use super::diagnostics;
+use super::lifecycle::{InspectorClient, inspector_associated};
 use super::navigation::allowed_address;
 use super::state::{BrowserSlot, EventQueue, TabKey, UiState, insert_ui_state, remove_ui_state};
 use crate::app_types::CommandQueue;
@@ -123,10 +124,17 @@ impl View {
         if browser.identifier() != self.browser_id {
             return Err("Вкладка уже изменена.".to_owned());
         }
-        // Same engine-owned inspector creation as upstream cefclient. No
-        // custom URL, process launch, script injection or debugger transport.
-        host.show_dev_tools(None, None, None, None);
-        Ok(())
+        // The pinned CEF UI-thread ShowDevTools call creates/focuses a separate
+        // Chrome-style browser synchronously. A dedicated client owns its
+        // lifecycle (never the tab's Alloy container). No custom URL, launch,
+        // script injection, transport endpoint or remote debugging.
+        let mut client = InspectorClient::new(self.browser_id);
+        host.show_dev_tools(None, Some(&mut client), None, None);
+        if host.has_dev_tools() != 0 && inspector_associated(self.browser_id) {
+            Ok(())
+        } else {
+            Err("CEF не подтвердил открытие локального DevTools текущей вкладки.".to_owned())
+        }
     }
     pub fn focus(&self) -> Result<(), String> {
         let host = self

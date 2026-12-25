@@ -95,6 +95,9 @@ impl State {
     // interactive sizing loop. Resize only its previously bound child with
     // native geometry calls; never pump CEF recursively or show a hidden tab.
     pub(super) fn resize_engine_child(&self, parent: Handle) -> bool {
+        if unsafe { IsIconic(self.hwnd.get()) } != 0 {
+            return false;
+        }
         let child = self.engine_children.borrow().get(&parent).copied();
         let Some(child) = child else {
             return false;
@@ -135,7 +138,7 @@ impl State {
         }
     }
     pub(super) fn layout_active_surface(&self, viewport: layout::BoxPx) {
-        if !viewport.usable() {
+        if !layout::surface_layout_allowed(unsafe { IsIconic(self.hwnd.get()) != 0 }, viewport) {
             return;
         }
         let Some(id) = self.active.get() else {
@@ -191,6 +194,12 @@ impl State {
         }
     }
     pub(super) fn relayout(&self) {
+        // Other commands and DPI notifications can request layout while the
+        // window is minimized. Preserve chrome and its live native CEF child;
+        // the next restored WM_SIZE will apply current real client geometry.
+        if unsafe { IsIconic(self.hwnd.get()) } != 0 {
+            return;
+        }
         let r = rect(self.hwnd.get());
         let s = |n| self.scale(n);
         let full = self.full.get();

@@ -330,6 +330,13 @@ impl Window {
         self.state.viewport()
     }
 
+    pub fn can_layout_surface(&self) -> bool {
+        layout::surface_layout_allowed(
+            unsafe { IsIconic(self.state.hwnd.get()) != 0 },
+            self.state.geometry().viewport,
+        )
+    }
+
     pub fn set_fullscreen(&self, full: bool) {
         let s = &self.state;
         if s.full.get() == full {

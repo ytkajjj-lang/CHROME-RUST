@@ -9,6 +9,7 @@ pub(super) const NULL: Handle = ptr::null_mut();
 pub(super) const WM_CREATE: u32 = 1;
 pub(super) const WM_DESTROY: u32 = 2;
 pub(super) const WM_SIZE: u32 = 5;
+pub(super) const SIZE_MINIMIZED: usize = 1;
 pub(super) const WM_SETFOCUS: u32 = 7;
 pub(super) const WM_KILLFOCUS: u32 = 8;
 pub(super) const WM_MOUSEMOVE: u32 = 0x200;

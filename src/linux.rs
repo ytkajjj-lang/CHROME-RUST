@@ -198,6 +198,57 @@ mod linux {
             }
         }
     }
+    fn local_view_rect(view: &View) -> Option<Rect> {
+        if view.window().is_none() {
+            return None;
+        }
+        let mut origin = Point { x: 0, y: 0 };
+        let r = view.bounds();
+        (r.width > 0 && r.height > 0 && view.convert_point_to_window(Some(&mut origin)) != 0)
+            .then_some(Rect {
+                x: origin.x,
+                y: origin.y,
+                width: r.width,
+                height: r.height,
+            })
+    }
+    fn control_geometry(view: &View, action: i32, tab: u64) {
+        if trace_enabled()
+            && let Some(r) = local_view_rect(view)
+        {
+            eprintln!(
+                "preview-control-bounds {action} {tab} {} {} {} {}",
+                r.x, r.y, r.width, r.height
+            );
+        }
+    }
+    fn page_geometry(view: &View, tab: u64) {
+        if trace_enabled()
+            && let Some(r) = local_view_rect(view)
+        {
+            eprintln!(
+                "preview-page-bounds {tab} {} {} {} {} drawn={} focusable={} focus={}",
+                r.x,
+                r.y,
+                r.width,
+                r.height,
+                view.is_drawn(),
+                view.is_focusable(),
+                view.has_focus()
+            );
+        }
+    }
+    fn trace_active_page() {
+        if trace_enabled()
+            && let Some((id, view)) = ui(|s| {
+                let id = s.model.active_id();
+                s.pages.get(&id).cloned().map(|view| (id, view))
+            })
+            .flatten()
+        {
+            page_geometry(&View::from(&view), id);
+        }
+    }
     fn snapshot_save() {
         ui(|s| s.writer.submit(&s.model));
     }
@@ -457,6 +508,7 @@ mod linux {
             }
         }
         if let Some(tabs) = tabs {
+            event_trace("tabs-reset");
             tabs.remove_all_child_views();
             if prompt.is_some() {
                 add_button(&tabs, "Остаться (Esc)".into(), STAY, 0);
@@ -497,6 +549,19 @@ mod linux {
                 .engine_url_with(url, &s.model.prefs)
         })
         .unwrap_or_default()
+    }
+    wrap_panel_delegate! {
+        struct ChromePanel {}
+        impl ViewDelegate {
+            fn on_theme_changed(&self, view: Option<&mut View>) {
+                if let Some(view)=view {
+                    // CEF resets View backgrounds when added to a Window
+                    // or its theme changes. Reapply the validated palette.
+                    view.set_background_color(argb(theme().toolbar().colorref()));
+                }
+            }
+        }
+        impl PanelDelegate {}
     }
     fn add_button(parent: &Panel, label: String, action: i32, tab: u64) {
         if let Some(b) = label_button_create(Some(&mut Click::new(action, tab)), Some(&cf(&label)))
@@ -549,7 +614,22 @@ mod linux {
             action: i32,
             tab: u64,
         }
-        impl ViewDelegate {}
+        impl ViewDelegate {
+            fn on_theme_changed(&self, view: Option<&mut View>) {
+                if let Some(view)=view {
+                    let palette=theme();
+                    view.set_background_color(argb(palette.toolbar().colorref()));
+                    if let Some(button)=view.as_button().and_then(|b|b.as_label_button()) {
+                        button.set_enabled_text_colors(argb(palette.text().colorref()));
+                    }
+                }
+            }
+            fn on_layout_changed(&self, view: Option<&mut View>, _bounds: Option<&Rect>) {
+                if let Some(view)=view {
+                    control_geometry(view,self.action,self.tab);
+                }
+            }
+        }
         impl ButtonDelegate {
             fn on_button_pressed(&self, _b: Option<&mut Button>) {
                 if self.tab != 0 {
@@ -748,7 +828,21 @@ mod linux {
             }
         }
     }
+    fn trace_key_probe(key: i32, modifiers: u32, kind: KeyEventType, route: &'static str) {
+        // Only the explicit CI probe chord (Control/L) and F9 sentinel,
+        // never arbitrary key codes, characters, DOM text or typed input.
+        static PROBE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *PROBE.get_or_init(|| {
+            std::env::var("CHROME_RUST_PREVIEW_TRACE_SHORTCUT_PROBE").as_deref() == Ok("1")
+        }) && (key == 120
+            || key == 17
+            || ((key == 76 || key == 108) && modifiers & MOD_CTRL != 0))
+        {
+            eprintln!("preview-key-probe {route} key={key} modifiers={modifiers} kind={kind:?}");
+        }
+    }
     fn handle_shortcut(key: i32, modifiers: u32, kind: KeyEventType, route: &'static str) -> i32 {
+        trace_key_probe(key, modifiers, kind, route);
         let busy = ui(|s| s.close_busy()).unwrap_or(true);
         let Some(command) = shortcut(key, modifiers, kind, busy) else {
             return 0;
@@ -792,6 +886,7 @@ mod linux {
             s.model.active_id() == id && s.browser_ids.get(&id) == Some(&browser.identifier())
         }) != Some(true)
         {
+            trace_key_probe(key, modifiers, kind, "inactive-browser");
             return 0;
         }
         handle_shortcut(key, modifiers, kind, route)
@@ -859,13 +954,34 @@ mod linux {
     wrap_browser_view_delegate! {
 
         struct PageView { id: u64 }
-        impl ViewDelegate {}
+        impl ViewDelegate {
+            fn preferred_size(&self, _view: Option<&mut View>) -> Size {
+                // In CEF Views a BrowserView with no preferred or parent size
+                // can start at zero and fail to display until a later resize.
+                // FillLayout still grows/shrinks this preferred starting size.
+                Size { width: 800, height: 600 }
+            }
+            fn on_layout_changed(&self, view: Option<&mut View>, _bounds: Option<&Rect>) {
+                if let Some(view)=view { page_geometry(view,self.id); }
+            }
+            fn on_focus(&self, view: Option<&mut View>) {
+                event_trace("page-view-focus");
+                if let Some(view)=view { page_geometry(view,self.id); }
+            }
+        }
         impl BrowserViewDelegate {
             fn browser_runtime_style(&self) -> RuntimeStyle {
                 RuntimeStyle::ALLOY
             }
-            fn on_browser_created(&self, _view: Option<&mut BrowserView>, b: Option<&mut Browser>) {
+            fn on_browser_created(&self, view: Option<&mut BrowserView>, b: Option<&mut Browser>) {
                 let Some(b) = b else { return };
+                if let Some(view)=view {
+                    // Set this after the actual native WebView was created;
+                    // a pre-attach call alone can precede the WebView itself.
+                    view.set_focusable(1);
+                    view.set_prefer_accelerators(1);
+                    page_geometry(&View::from(&*view),self.id);
+                }
                 event_trace("browser-created");
                 if ui(|s| s.pending_addresses.contains_key(&self.id)) == Some(true) {
                     // Let CEF finish the native view and its initial load
@@ -904,6 +1020,7 @@ mod linux {
                 None,
                 Some(&mut PageView::new(id)),
             )?;
+            b.set_focusable(1);
             b.set_prefer_accelerators(1);
             ui(|s| {
                 s.pages.insert(id, b.clone());
@@ -913,7 +1030,12 @@ mod linux {
         });
         if let Some(b) = page {
             b.set_visible(1);
+            deck.invalidate_layout();
+            if let Some(window) = ui(|s| s.window.clone()).flatten() {
+                window.layout();
+            }
             deck.layout();
+            page_geometry(&View::from(&b), id);
             b.request_focus();
         }
         chrome_labels();
@@ -1255,6 +1377,30 @@ mod linux {
             }
         }
     }
+    // Diagnostic-only CEF renderer callback. There is deliberately no V8
+    // extension, native function, IPC handler, URL, title, or page data.
+    // The local numeric PID can be mapped to the host PID via NSpid in the
+    // test, even when a Linux zygote child retains its parent's argv/name.
+    wrap_render_process_handler! {
+        struct RendererEvidence {}
+        impl RenderProcessHandler {
+            fn on_context_created(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, context: Option<&mut V8Context>) {
+                if trace_enabled() && let (Some(browser),Some(frame),Some(_))=(browser,frame,context)
+                    && frame.is_main()!=0
+                {
+                    eprintln!("preview-renderer-context pid={} browser={}",std::process::id(),browser.identifier());
+                }
+            }
+        }
+    }
+    wrap_app! {
+        struct RendererEvidenceApp {}
+        impl App {
+            fn render_process_handler(&self) -> Option<RenderProcessHandler> {
+                Some(RendererEvidence::new())
+            }
+        }
+    }
     wrap_app! {
 
         struct DesktopApp {}
@@ -1295,8 +1441,8 @@ mod linux {
             fn on_window_created(&self, w: Option<&mut Window>) {
                 let Some(w) = w else { return };
                 let (Some(bar), Some(tabs), Some(deck), Some(field)) = (
-                    panel_create(None),
-                    panel_create(None),
+                    panel_create(Some(&mut ChromePanel::new())),
+                    panel_create(Some(&mut ChromePanel::new())),
                     panel_create(None),
                     textfield_create(Some(&mut AddressField::new())),
                 ) else {
@@ -1374,6 +1520,7 @@ mod linux {
                 if let Some(field) = ui(|s| s.field.clone()).flatten() {
                     address_geometry(&View::from(&field));
                 }
+                trace_active_page();
                 event_trace("window-shown");
             }
             fn on_keyboard_event(&self, _window: Option<&mut Window>, e: Option<&KeyboardInputEvent>) -> i32 {
@@ -1394,6 +1541,7 @@ mod linux {
                     if let Some(field)=ui(|s| s.field.clone()).flatten() {
                         address_geometry(&View::from(&field));
                     }
+                    trace_active_page();
                 }
             }
             fn on_accelerator(&self, _unused39: Option<&mut Window>, id: i32) -> i32 {
@@ -1513,7 +1661,16 @@ mod linux {
         }
         let argv = args::Args::new();
         let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
-        let code = execute_process(Some(argv.as_main_args()), None, std::ptr::null_mut());
+        // Production subprocess startup stays unchanged. Only the explicit
+        // isolated smoke trace installs this no-bridge identity observer.
+        let code = {
+            let mut observer = trace_enabled().then(RendererEvidenceApp::new);
+            execute_process(
+                Some(argv.as_main_args()),
+                observer.as_mut(),
+                std::ptr::null_mut(),
+            )
+        };
         if code >= 0 {
             return Ok(code);
         }

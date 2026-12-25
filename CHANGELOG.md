@@ -4,8 +4,8 @@
 ## 0.1.0-beta.5 — candidate
 
 - Общий кэш сглаженных векторных значков, собственная непрозрачная тема, 4/8-DIP сетка, одинаковые hitboxes, собственный C · RUST wordmark, единый tab/caption row с настоящими native системными кнопками, измеряемые GDI заголовки/строки и четыре раздела настроек Windows; поиск с проверяемым HTTPS-шаблоном, редактор цветов, theme-only импорт/экспорт.
-- Точная геометрия CEF child при Win32 WM_SIZE, suppression redundant placement и title-only обновление, общая keyboard policy, per-tab home identity. Без автоматической выгрузки и принудительного отключения аппаратного ускорения.
-- Отдельные подтверждения очистки cookies и HTTP cache, диагностика committed соединения, локальные DevTools F12.
+- Точная геометрия CEF child при Win32 WM_SIZE, сохранение usable viewport во время минимизации, suppression redundant placement и title-only обновление, общая keyboard policy, per-tab home identity. Без автоматической выгрузки и принудительного отключения аппаратного ускорения.
+- Отдельные подтверждения очистки cookies и HTTP cache, диагностика committed соединения, локальные DevTools F12 с отдельным отслеживаемым CEF lifecycle.
 - Постоянный beta-канал с versioned release assets/manifest, добровольная проверка без скачивания/запуска EXE.
 - Нативный Linux x86_64 CEF Views preview, профиль, вкладки, close consent, bounded save; не полный набор Windows-функций.
 - Обязательные реальные Windows regressions: длинная страница+форма, viewport при панелях/resize/fullscreen/minimize, профильная изоляция; Linux native X11 gate. Возможности текущего опубликованного выпуска — в BETA.md.

@@ -92,12 +92,17 @@ impl App {
     }
 
     pub(super) fn sync_views(&self) {
+        // A queued Resize or creation callback can arrive after minimize.
+        // Retain every loaded page at its last real viewport until restore.
+        if !self.window.can_layout_surface() {
+            return;
+        }
         let active = self.current_id();
         if let Some(view) = self.active_view() {
             // The window registry already hides all sibling containers and
             // places the active parent. Do not ShowWindow and resize the same
             // HWND a second (or third) time. CEF remains loaded and unmuted.
-            if !self.window.show_tab_container(active, true) {
+            if !self.window.show_tab_container(active, true) && self.window.can_layout_surface() {
                 let _ = view.resize(self.local_rect());
             }
         } else {

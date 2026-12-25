@@ -526,3 +526,24 @@ fn fallback_resize_is_only_outside_the_actual_client_and_keeps_corners() {
         }
     }
 }
+
+#[test]
+fn minimized_icon_geometry_never_becomes_a_real_engine_viewport() {
+    // Native c4 Win32 receipts measured 988x580 -> 14x14 -> 988x580
+    // with an irreversible scroll reset. An iconic non-zero client is no
+    // more usable than zero dimensions; restored real geometry is allowed.
+    let normal = BoxPx {
+        x: 0,
+        y: 80,
+        w: 988,
+        h: 580,
+    };
+    for (w, h) in [(0, 0), (1, 1), (14, 14), (160, 30), (988, 580)] {
+        let viewport = BoxPx { x: 0, y: 0, w, h };
+        assert!(!surface_layout_allowed(true, viewport));
+    }
+    assert!(!surface_layout_allowed(false, BoxPx::default()));
+    assert!(!surface_layout_allowed(false, BoxPx { w: 0, ..normal }));
+    assert!(!surface_layout_allowed(false, BoxPx { h: 0, ..normal }));
+    assert!(surface_layout_allowed(false, normal));
+}

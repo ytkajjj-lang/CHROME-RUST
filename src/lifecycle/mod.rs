@@ -473,3 +473,210 @@ mod navigation_commit {
 }
 #[cfg(windows)]
 pub(crate) use navigation_commit::CommitProof;
+
+// Auxiliary Chrome-style DevTools browsers never participate in the ordinary
+// tab tracker or its model/native-container slots. Retain every exact inspector
+// until its own CEF OnBeforeClose, and defer accepted opener teardown until the
+// last associated inspector closes. No wall-clock guess or HWND ownership hack.
+#[cfg(any(windows, test))]
+mod inspector_lifetime {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    pub(crate) struct OwnedInspectors<T, K> {
+        entries: BTreeMap<i32, (i32, T, bool)>, // inspector id -> opener id, ref, close requested
+        deferred_openers: BTreeMap<i32, K>,
+        destroyed_openers: BTreeSet<i32>,
+        shutdown: bool,
+    }
+    impl<T, K> Default for OwnedInspectors<T, K> {
+        fn default() -> Self {
+            Self {
+                entries: BTreeMap::new(),
+                deferred_openers: BTreeMap::new(),
+                destroyed_openers: BTreeSet::new(),
+                shutdown: false,
+            }
+        }
+    }
+    impl<T: Clone, K> OwnedInspectors<T, K> {
+        pub(crate) fn register(&mut self, opener: i32, id: i32, browser: T) -> bool {
+            if opener == id || self.entries.contains_key(&id) {
+                return false;
+            }
+            self.entries.insert(id, (opener, browser, false));
+            true
+        }
+        pub(crate) fn has_live_for(&self, opener: i32) -> bool {
+            self.entries
+                .values()
+                .any(|(owner, _, closing)| *owner == opener && !closing)
+        }
+        fn has_for(&self, opener: i32) -> bool {
+            self.entries.values().any(|(owner, _, _)| *owner == opener)
+        }
+        /// True means retain the opener's own native container until inspectors drain.
+        pub(crate) fn defer_owner(&mut self, opener: i32, key: K) -> bool {
+            if !self.has_for(opener) {
+                return false;
+            }
+            self.deferred_openers.entry(opener).or_insert(key);
+            true
+        }
+        pub(crate) fn owner_closed(&mut self, opener: i32) {
+            self.deferred_openers.remove(&opener);
+            if self.has_for(opener) {
+                self.destroyed_openers.insert(opener);
+            }
+        }
+        fn close_authorized(&self, opener: i32) -> bool {
+            self.shutdown
+                || self.deferred_openers.contains_key(&opener)
+                || self.destroyed_openers.contains(&opener)
+        }
+        /// Snapshot candidates after returning to the UI pump; CEF can call
+        /// OnAfterCreated before attaching the new Chrome window. Selection
+        /// does NOT consume the request: the host may not be ready yet.
+        pub(crate) fn pending_closes(&self) -> Vec<(i32, i32, T)> {
+            self.entries
+                .iter()
+                .filter_map(|(&id, (opener, browser, closing))| {
+                    if !*closing && self.close_authorized(*opener) {
+                        Some((*opener, id, browser.clone()))
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        }
+        /// Commit only when the caller has the exact live CEF host and is about
+        /// to request mandatory auxiliary close. Recheck the opener/id after
+        /// taking the snapshot: an earlier callback may have removed it.
+        pub(crate) fn mark_close_requested(&mut self, opener: i32, id: i32) -> bool {
+            if !self.close_authorized(opener) {
+                return false;
+            }
+            let Some((owner, _, closing)) = self.entries.get_mut(&id) else {
+                return false;
+            };
+            if *owner != opener || *closing {
+                return false;
+            }
+            *closing = true;
+            true
+        }
+        pub(crate) fn begin_shutdown(&mut self) {
+            self.shutdown = true;
+        }
+        /// Ignore stale/mismatched notifications; release the exact ref only
+        /// from its own OnBeforeClose. Return an accepted opener close once.
+        pub(crate) fn before_close(&mut self, opener: i32, id: i32) -> Option<K> {
+            if self
+                .entries
+                .get(&id)
+                .is_none_or(|(owner, _, _)| *owner != opener)
+            {
+                return None;
+            }
+            self.entries.remove(&id);
+            if self.has_for(opener) {
+                None
+            } else {
+                self.destroyed_openers.remove(&opener);
+                self.deferred_openers.remove(&opener)
+            }
+        }
+        pub(crate) fn drained(&self) -> bool {
+            self.entries.is_empty()
+                && self.deferred_openers.is_empty()
+                && self.destroyed_openers.is_empty()
+        }
+    }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn accepted_opener_close_waits_for_exact_inspectors_and_does_not_close_other_tabs() {
+            let mut owned = OwnedInspectors::default();
+            assert!(owned.register(7, 10, "a"));
+            assert!(owned.register(7, 11, "b"));
+            assert!(owned.register(8, 12, "other"));
+            assert!(!owned.register(7, 7, "opener"));
+            assert!(!owned.register(8, 10, "duplicate"));
+            assert!(owned.has_live_for(7));
+            assert!(owned.defer_owner(7, "tab-generation-a"));
+            assert_eq!(owned.pending_closes(), vec![(7, 10, "a"), (7, 11, "b")]);
+            // A snapshot isn't a close request; an unavailable host retries.
+            assert_eq!(owned.pending_closes(), vec![(7, 10, "a"), (7, 11, "b")]);
+            assert!(owned.has_live_for(7));
+            assert!(!owned.mark_close_requested(8, 10)); // wrong opener
+            assert!(!owned.mark_close_requested(8, 12)); // owner not closing
+            assert!(owned.mark_close_requested(7, 10));
+            assert!(!owned.mark_close_requested(7, 10)); // not dispatched twice
+            assert_eq!(owned.pending_closes(), vec![(7, 11, "b")]);
+            assert!(owned.mark_close_requested(7, 11));
+            assert!(!owned.has_live_for(7));
+            assert!(owned.pending_closes().is_empty());
+            assert_eq!(owned.before_close(8, 10), None); // wrong opener
+            assert_eq!(owned.before_close(7, 10), None); // one inspector remains
+            assert_eq!(owned.before_close(7, 11), Some("tab-generation-a"));
+            assert_eq!(owned.before_close(7, 11), None); // no duplicate teardown
+            assert!(owned.has_live_for(8));
+            assert!(!owned.drained());
+            owned.owner_closed(8);
+            assert_eq!(owned.pending_closes(), vec![(8, 12, "other")]);
+            assert!(owned.mark_close_requested(8, 12));
+            owned.before_close(8, 12);
+            assert!(owned.drained());
+        }
+        #[test]
+        fn snapshot_race_keeps_unready_inspector_pending_and_never_commits_a_stale_close() {
+            let mut owned = OwnedInspectors::default();
+            assert!(owned.register(7, 10, "about to close itself"));
+            assert!(owned.register(7, 11, "host not ready"));
+            assert!(owned.register(8, 12, "unrelated"));
+            assert!(owned.defer_owner(7, "deferred owner"));
+            let candidates = owned.pending_closes();
+            assert_eq!(candidates.len(), 2);
+            // OnBeforeClose can arrive for a browser between candidate
+            // selection and host validation. It cannot consume another ref.
+            assert_eq!(owned.before_close(7, 10), None);
+            assert!(!owned.mark_close_requested(candidates[0].0, candidates[0].1));
+            // Null/not-yet-valid host means do not mark the other candidate.
+            assert_eq!(owned.pending_closes(), vec![(7, 11, "host not ready")]);
+            assert!(!owned.drained());
+            assert!(owned.mark_close_requested(7, 11));
+            assert!(owned.pending_closes().is_empty());
+            // Mandatory auxiliary close is dispatched exactly once, but it
+            // does not complete the owner close until CEF's final callback.
+            assert!(!owned.drained());
+            assert_eq!(owned.before_close(7, 11), Some("deferred owner"));
+            assert!(owned.has_live_for(8));
+            assert!(!owned.mark_close_requested(8, 12));
+            owned.begin_shutdown();
+            assert_eq!(owned.pending_closes(), vec![(8, 12, "unrelated")]);
+            assert!(owned.mark_close_requested(8, 12));
+            assert_eq!(owned.before_close(8, 12), None);
+            assert!(owned.drained());
+        }
+        #[test]
+        fn shutdown_drains_auxiliary_refs_and_late_creations_without_stale_teardown() {
+            let mut owned = OwnedInspectors::default();
+            assert!(owned.register(3, 5, 5));
+            assert!(owned.defer_owner(3, 99));
+            owned.begin_shutdown();
+            assert_eq!(owned.pending_closes(), vec![(3, 5, 5)]);
+            assert!(owned.mark_close_requested(3, 5));
+            assert!(!owned.drained());
+            owned.owner_closed(3); // owner already destroyed externally
+            assert!(owned.register(4, 6, 6)); // a late inspector must be closed too
+            assert_eq!(owned.pending_closes(), vec![(4, 6, 6)]);
+            assert!(owned.mark_close_requested(4, 6));
+            assert_eq!(owned.before_close(3, 5), None);
+            assert!(!owned.drained());
+            assert_eq!(owned.before_close(4, 6), None);
+            assert!(owned.drained());
+        }
+    }
+}
+#[cfg(windows)]
+pub(crate) use inspector_lifetime::OwnedInspectors;

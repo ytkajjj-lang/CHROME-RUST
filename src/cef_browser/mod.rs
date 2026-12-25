@@ -10,6 +10,7 @@ mod view;
 pub use diagnostics::{
     PrivacyCompletion, clear_profile_cookies, clear_profile_http_cache, hardware_acceleration_pref,
 };
+pub(crate) use lifecycle::{begin_inspector_shutdown, inspectors_drained, pump_inspector_closes};
 pub use state::{BeforeUnloadPrompt, BrowserEvent, EventQueue};
 pub use view::{View, create_view};
 

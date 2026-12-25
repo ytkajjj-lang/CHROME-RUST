@@ -23,6 +23,12 @@ impl BoxPx {
     }
 }
 
+/// Minimized root windows may report icon-sized client rectangles, not a
+/// viewport resize. Keep the existing browser geometry and page state intact.
+pub(super) fn surface_layout_allowed(iconic: bool, viewport: BoxPx) -> bool {
+    !iconic && viewport.usable()
+}
+
 pub(super) fn scale(dpi: u32, dip: i32) -> i32 {
     let dpi = if dpi == 0 { 96 } else { dpi.min(768) };
     ((i64::from(dpi) * i64::from(dip) + 48) / 96) as i32

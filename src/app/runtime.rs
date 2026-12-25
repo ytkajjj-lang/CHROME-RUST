@@ -155,6 +155,7 @@ impl App {
                 let _ = self.downloads.cancel(item.id);
             }
         }
+        crate::cef_browser::begin_inspector_shutdown();
         for (_, browser_id) in self.life.begin_shutdown() {
             if let Some(v) = self.views.get(&browser_id) {
                 v.close(true);
@@ -164,7 +165,7 @@ impl App {
     }
 
     pub(super) fn finish(&mut self) {
-        debug_assert!(self.life.ready_to_shutdown());
+        debug_assert!(self.life.ready_to_shutdown() && crate::cef_browser::inspectors_drained());
         self.views.clear();
         self.creating_urls.clear();
         self.events.borrow_mut().clear();
@@ -216,7 +217,8 @@ impl App {
                     self.event(evt);
                 }
             }
-            if self.life.ready_to_shutdown() {
+            crate::cef_browser::pump_inspector_closes();
+            if self.life.ready_to_shutdown() && crate::cef_browser::inspectors_drained() {
                 self.finish();
                 return;
             }

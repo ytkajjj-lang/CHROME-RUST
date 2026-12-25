@@ -283,7 +283,7 @@ impl App {
             .ok_or_else(|| "Активная вкладка ещё не готова.".to_owned())
             .and_then(|v| v.open_devtools())
         {
-            Ok(()) => self.status("Запрошен штатный локальный DevTools текущей вкладки."),
+            Ok(()) => self.status("CEF подтвердил локальный DevTools текущей вкладки."),
             Err(e) => self.status(&e),
         }
     }

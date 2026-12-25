@@ -71,14 +71,21 @@ impl Window {
             return false;
         };
         if visible {
-            self.hide_tab_containers_except(Some(id));
-            if self.tab_container(id) != Some(hwnd) {
+            if !self.can_layout_surface() {
                 return false;
             }
-            self.state.apply_placement(
-                hwnd.0,
-                layout::ChildPlacement::Shown(self.state.geometry().viewport),
-            );
+            self.hide_tab_containers_except(Some(id));
+            let viewport = self.state.geometry().viewport;
+            if self.tab_container(id) != Some(hwnd)
+                || !layout::surface_layout_allowed(
+                    unsafe { IsIconic(self.state.hwnd.get()) != 0 },
+                    viewport,
+                )
+            {
+                return false;
+            }
+            self.state
+                .apply_placement(hwnd.0, layout::ChildPlacement::Shown(viewport));
             self.state.resize_engine_child(hwnd.0)
         } else {
             self.state
