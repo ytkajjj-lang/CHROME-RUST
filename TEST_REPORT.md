@@ -16,7 +16,7 @@ Portable Rust/fixture/layout tests и Windows API Clippy dox проверяют 
 
 ## Ограничения
 
-Тесты loopback используют собственный синтетический PCM-сигнал, не музыку и не видеоматериал YouTube. Windows hosted runner не эквивалентен GTX1050Ti/8GB: физический звук, GPU-декодирование конкретного видео, игры, аккаунты, DRM, licensed codecs, ручная видимая отрисовка на каждом DPI и Narrator требуют отдельных проверок. Суммарный Working Set процессов может повторно учитывать общие страницы. История очищает только соответствующий локальный файл, а не кеш, cookies или session/bookmarks; не является безопасным физическим стиранием диска. Release остаётся beta, не обещанием отсутствия багов.
+Тесты loopback используют собственный синтетический PCM-сигнал, не музыку и не видеоматериал YouTube. Windows hosted runner не заменяет проверку на физическом оборудовании: физический звук, GPU-декодирование конкретного видео, игры, аккаунты, DRM, licensed codecs, ручная видимая отрисовка на каждом DPI и Narrator требуют отдельных проверок. Суммарный Working Set процессов может повторно учитывать общие страницы. История очищает только соответствующий локальный файл, а не кеш, cookies или session/bookmarks; не является безопасным физическим стиранием диска. Release остаётся beta, не обещанием отсутствия багов.
 
 ### Дополнительные beta.4 gates
 
@@ -33,3 +33,11 @@ Portable Rust/fixture/layout tests и Windows API Clippy dox проверяют 
 **Реальные результаты предыдущего кандидата 593d5038:** [CI 51816630713](https://github.com/ytkajjj-lang/CHROME-RUST/actions/runs/51816630713) успешно собрал, запустил и интерактивно установил x64; native 8-step history, Settings ручная и startup проверка официального GitHub обе вернули NO_NEW_BETA, проверены отключение/рестарт, длинная PCM + 32 MiB concurrent загрузка + minimize. Остальные изменения в этой ревизии требуют нового native gate. Тогда обе VP9 попытки корректно SKIP из-за отсутствия FFmpeg; это исправлено обязательными pinned fixture, нельзя выдавать тот SKIP за video PASS.
 
 Добавлены реальные native loopback checks безвредной marker scheme, несуществующего локального файла, нейтрального blob identity и offline renderer home. Они проверяют адрес/сохранение/собственные окна/обычную HTTP навигацию, не выполняют команды ОС и не доказывают отсутствие неизвестных CVE.
+
+## Подтверждённый выпуск beta.4
+
+[Релиз](https://github.com/ytkajjj-lang/CHROME-RUST/releases/tag/v0.1.0-beta.4) закреплён на `6047be3945b21d6d9b1f495fe2ecc282be22e2ac`. Все восемь заданий CI успешны: [x64](https://github.com/ytkajjj-lang/CHROME-RUST/actions/runs/51821053407), [x86 WOW64](https://github.com/ytkajjj-lang/CHROME-RUST/actions/runs/51821053442). Для каждой архитектуры: 112 Rust PASS (1 ручной benchmark ignored), 25 fixture, 10 package/PE, 8 layout, 8 extended, 6 downloads, 6 session restart, 8 PCM/media, 8 history, 5 settings, 8 inert security, обязательный VP9 PASS. Каждая Setup прошла обычный интерактивный install→launch→uninstall с сохранением изолированного профиля и загрузок.
+
+Два оригинальных немых VP9 720p30 потока на каждой архитектуре: продвижение +3,067 с и 92 представленных кадра, 0 зафиксированных пропусков в наблюдённом интервале. Активный декодер неизвестен. Запуск x86 проверен в WOW64, не на физической 32-битной ОС. Физические GPU и звук, реальные сайты/скорость интернета не проверены. JSON-поля launch-relative timings этой ревизии некорректны из-за потери дробных секунд при преобразовании PowerShell; не используются как метрика ускорения.
+
+SHA256 Setup x64 `9f1c53c23477b6835f4600c16ec6046abdcf441c96b844972c499e3cdee9dc47`; x86 `e0dbd9257885ae85bc43cc3d84821b3fecc740aa24515e0d4ee69a0499468a6e`. Хеши сверены у реальных финальных артефактов и публичных release assets.

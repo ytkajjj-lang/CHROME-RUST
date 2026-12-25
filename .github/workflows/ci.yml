@@ -142,7 +142,7 @@ jobs:
           $zip = Join-Path $baseline 'beta3.zip'
           $expected = '7c73c52451eb00d3b46d2463043ae8239a23037f1076c4075e9ccbea9cf60bb8'
           $url = 'https://github.com/ytkajjj-lang/CHROME-RUST/releases/download/v0.1.0-beta.3/Chrome-Rust-CEF-0.1.0-beta.3-windows-x64.zip'
-          $report = [ordered]@{ status='FAIL'; tag='v0.1.0-beta.3'; commit='8febfbbcb95cdb6e829c2ce059901cb9a582a82b'; expected_zip_sha256=$expected; limitation='Same fixture/runner, one sequential pass; not actual GTX1050Ti/YouTube benchmark.' }
+          $report = [ordered]@{ status='FAIL'; tag='v0.1.0-beta.3'; commit='8febfbbcb95cdb6e829c2ce059901cb9a582a82b'; expected_zip_sha256=$expected; limitation='Same fixture/runner, one sequential pass; not a physical-device or YouTube benchmark.' }
           try {
             Invoke-WebRequest -Uri $url -OutFile $zip -TimeoutSec 300
             if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected) { throw 'Baseline public ZIP checksum mismatch' }
