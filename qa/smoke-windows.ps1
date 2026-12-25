@@ -40,7 +40,8 @@ if (@(Compare-Object @($expectedPaths | Sort-Object) @($actualPaths | Sort-Objec
 Write-Host "Verified CEF bundle: $($entries.Count) files"
 
 $fixturePath = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot 'fixture_server.py')).Path
-$pythonCommand = (Get-Command $Python -CommandType Application).Source
+$pythonCommand = (Get-Command $Python -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+if ([string]::IsNullOrWhiteSpace($pythonCommand)) { throw 'Python application not found.' }
 $qa = Join-Path ([System.IO.Path]::GetTempPath()) ('ChromeRust-QA-' + [Guid]::NewGuid().ToString('N'))
 $profile = Join-Path $qa 'profile'
 $downloads = Join-Path $qa 'downloads'
@@ -108,6 +109,9 @@ try {
     Write-Host 'Isolated session persistence: PASS'
     $passed = $true
     Write-Host 'Normal exit: PASS. Retaining isolated QA evidence.'
+} catch {
+    Write-Host "QA failure location: $($_.ScriptStackTrace)"
+    throw
 } finally {
     if ($browser) {
         $browser.Refresh()

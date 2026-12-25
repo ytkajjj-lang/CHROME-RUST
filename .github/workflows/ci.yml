@@ -55,6 +55,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Restore dependency and pinned CEF build cache
+        id: native-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            .cef-cache
+            target/cef-windows
+          key: cef158-win64-${{ runner.os }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'BUILD-WINDOWS.ps1', 'tools/prepare_cef.py', 'src/**/*.rs') }}
       - name: Сборка с установленным SDK
         id: package
         shell: pwsh
@@ -74,6 +82,14 @@ jobs:
           Compress-Archive -Path "$out/*" -DestinationPath "dist/$artifact.zip" -CompressionLevel Optimal
           "version=$version" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
           "artifact_name=$artifact" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
+      - name: Save only native compilation and official CEF cache
+        if: github.event_name == 'push' && steps.native-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            .cef-cache
+            target/cef-windows
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}
       - name: Проверка именно распакованного ZIP — окно, CEF JavaScript, нормальный выход
         shell: pwsh
         env:
