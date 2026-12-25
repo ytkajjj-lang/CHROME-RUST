@@ -20,8 +20,11 @@ $root = [IntPtr]$Browser.MainWindowHandle
 $steps = New-Object System.Collections.Generic.List[object]
 $resultFile = Join-Path $QaDirectory 'extended-controls.json'
 $step = 'setup'
-function Pass-Step([string]$Name) {
-    $steps.Add([pscustomobject]@{ test=$Name; result='PASS' })
+$terminalCaption=''
+function Pass-Step([string]$Name, $Details=$null) {
+    $record=[ordered]@{test=$Name;result='PASS'}
+    if($null -ne $Details){$record.evidence=$Details}
+    $steps.Add([pscustomobject]$record)
     Write-Host "Extended: PASS $Name"
 }
 function Wait-Until([string]$Label, [scriptblock]$Predicate) {
@@ -71,6 +74,35 @@ function Find-VerifiedDownload {
     if ($files.Count -ne 1 -or $files[0].Length -ne $definition.bytes) { return $false }
     try { return (Get-FileHash -LiteralPath $files[0].FullName -Algorithm SHA256).Hash -eq $definition.sha256 }
     catch { return $false }
+}
+# Best-effort exact fixture-only failure observations. Do not retry closing,
+# change navigation, open another panel, read arbitrary captions or dismiss a
+# dialog after failure. The original error always remains the failing result.
+function Failure-Snapshot {
+    $report=[ordered]@{terminal_caption_seen=$terminalCaption;download_http_completed=(Completed '/download')}
+    try{$report.file_sha_verified=[bool](Find-VerifiedDownload)}catch{$report.file_sha_verified='UNAVAILABLE'}
+    try{
+        $Browser.Refresh()
+        if($Browser.HasExited){$report.browser_exited=$true;return [pscustomobject]$report}
+        [ChromeRustQaWin32]::ValidateRoot($root,$owner)
+        $address=[ChromeRustQaWin32]::Address($root,$owner)
+        $report.address=if($address -cin @('',($base+'/one'),($base+'/two'),($base+'/download'))){$address}else{'UNEXPECTED_REDACTED'}
+        $report.title_one=[ChromeRustQaWin32]::TitleCount($root,$owner,'Fixture One')
+        $report.title_two=[ChromeRustQaWin32]::TitleCount($root,$owner,'Fixture Two')
+        $report.dynamic_buttons=[ChromeRustQaWin32]::DynamicButtonCount($root,$owner)
+        $report.panel=[ChromeRustQaWin32]::DownloadsPanelState($root,$owner)
+        $report.status_visible=[ChromeRustQaWin32]::StatusVisible($root,$owner)
+        $status=[ChromeRustQaWin32]::SecurityStatus($root,$owner)
+        $safe=@('Готово','Готово.','Загрузка…','Переход завершён или отменён.','Загрузка завершена','В этой вкладке незавершённая загрузка. Завершите или отмените её в Ctrl+J.','Началась загрузка. Закрытие вкладки отменено.')
+        $report.status=if($status -cin $safe){$status}else{'OTHER_REDACTED'}
+        if($report.panel -eq 'DOWNLOADS'){
+            $report.visible_fixture_rows=@(foreach($state in @('Загружается','Пауза','Прервана','Готово','Отменена','Ошибка загрузки')){
+                $caption=[ChromeRustQaWin32]::DownloadCaption($root,$owner,'fixture-1m.bin',$state)
+                if($caption){$caption}
+            })
+        }else{$report.visible_fixture_rows=@()}
+    }catch{$report.native_observation='UNAVAILABLE'}
+    return [pscustomobject]$report
 }
 try {
     $step = 'first tab'
@@ -139,27 +171,49 @@ try {
     $beforeDownload = Completed '/download'
     [ChromeRustQaWin32]::Navigate($root,$owner,($base + '/download'))
     Wait-Until $step { (Completed '/download') -gt $beforeDownload -and (Find-VerifiedDownload) }
-    Pass-Step $step
+    # Keep the original hidden-panel transfer. Now require the browser's real
+    # event-confirmed terminal model via its visible Downloads row, rather than
+    # guessing that a fixed sleep is enough after the file reaches disk.
+    if([ChromeRustQaWin32]::DownloadsPanelState($root,$owner) -ne 'NONE'){throw 'Expected closed panel after fixture transfer.'}
+    [ChromeRustQaWin32]::ClickStatic($root,$owner,19)
+    Wait-Until 'native fixture-1m download terminal state and verified SHA' {
+        [ChromeRustQaWin32]::DownloadsPanelState($root,$owner) -eq 'DOWNLOADS' -and
+        [bool]([ChromeRustQaWin32]::DownloadCaption($root,$owner,'fixture-1m.bin','Готово')) -and (Find-VerifiedDownload)
+    }
+    $terminalCaption=[ChromeRustQaWin32]::DownloadCaption($root,$owner,'fixture-1m.bin','Готово')
+    if(!$terminalCaption -or !(Find-VerifiedDownload)){throw 'Terminal row or verified fixture changed before close.'}
+    Pass-Step $step @{terminal_caption=$terminalCaption;file_sha_verified=$true;bytes=1048576;http_completed=$true}
 
-    # File verification may precede the final CEF DownloadUpdated callback.
-    Start-Sleep -Milliseconds 1500
     $step = 'close active second tab returns to first'
-    # Download-only navigation can temporarily leave a pending address; select the known second tab.
+    [ChromeRustQaWin32]::ClickStatic($root,$owner,19)
+    Wait-Until 'native Downloads panel closed; original two owned fixture tabs retained' {
+        [ChromeRustQaWin32]::DownloadsPanelState($root,$owner) -eq 'NONE' -and
+        [ChromeRustQaWin32]::TitleCount($root,$owner,'Fixture One') -eq 1 -and
+        [ChromeRustQaWin32]::TitleCount($root,$owner,'Fixture Two') -eq 1 -and
+        [ChromeRustQaWin32]::DynamicButtonCount($root,$owner) -eq 4
+    }
     [ChromeRustQaWin32]::SelectTab($root,$owner,'Fixture Two')
+    Wait-Until 'actual original second fixture address before close' { Address-Is ($base+'/two') }
+    # Actual tab X exactly once. Never bypass active-transfer or lifecycle guard.
     [ChromeRustQaWin32]::CloseFixtureTab($root,$owner,'Fixture Two')
     Wait-Until $step {
         (Address-Is ($base + '/one')) -and
         [ChromeRustQaWin32]::TitleCount($root,$owner,'Fixture One') -eq 1 -and
-        [ChromeRustQaWin32]::TitleCount($root,$owner,'Fixture Two') -eq 0
+        [ChromeRustQaWin32]::TitleCount($root,$owner,'Fixture Two') -eq 0 -and
+        [ChromeRustQaWin32]::DynamicButtonCount($root,$owner) -eq 2 -and
+        [ChromeRustQaWin32]::DownloadsPanelState($root,$owner) -eq 'NONE'
     }
     $Browser.Refresh()
     if ($Browser.HasExited) { throw 'Closing second tab exited whole app.' }
-    Pass-Step $step
+    Pass-Step $step @{actual_fixture_tab_closed=$true;original_address_retained=$true;terminal_caption=$terminalCaption;remaining_tabs=1;panel_closed=$true}
     [pscustomobject]@{ status='PASS'; steps=$steps.ToArray(); note='Existing smoke still verifies normal host exit separately.' } |
         ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $resultFile -Encoding utf8
 } catch {
-    $steps.Add([pscustomobject]@{ test=$step; result='FAIL'; error=$_.Exception.Message })
-    [pscustomobject]@{ status='FAIL'; steps=$steps.ToArray(); note='No global input or fallback navigation used.' } |
+    $reason=$_.Exception.Message
+    $failure=Failure-Snapshot
+    Write-Host ('Extended failure state (exact owned synthetic fixture only): '+($failure|ConvertTo-Json -Depth 4 -Compress))
+    $steps.Add([pscustomobject]@{ test=$step; result='FAIL'; error=$reason; evidence=$failure })
+    [pscustomobject]@{ status='FAIL'; steps=$steps.ToArray(); note='No global input, fallback navigation, forced close or retry used.' } |
         ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $resultFile -Encoding utf8
     throw
 }

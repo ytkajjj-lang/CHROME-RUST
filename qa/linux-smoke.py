@@ -629,7 +629,9 @@ with tempfile.TemporaryDirectory(prefix="chrome-rust-native-") as tmp:
         drive("ctrl+shift+Tab",lambda:title("2/3"),lambda:click_tab(2),"background tab selection")
         edit_address(base+"/two?churn_focus=1")
         strip_before=trace_count("tabs-reset");title_before=trace_count("title-changed")
-        wait(lambda:seen("churn-done")>old_done,"background title fixture did not finish")
+        # Chromium deliberately throttles hidden-page JS timers. All 32
+        # ticks and the real renderer receipt are mandatory even at 1 Hz.
+        wait(lambda:seen("churn-done")>old_done,"background title fixture did not finish",timeout=60)
         assert trace_count("title-changed")>title_before and trace_count("tabs-reset")==strip_before
         assert address_focused(),"background title churn stole focus from native address draft"
         old_two=seen("two");before=trace_count("address-submit");key("Return")

@@ -914,11 +914,20 @@ public static class ChromeRustQaWin32
         if(!PressVerifiedInformationalOk(root,owner,dialog,new[]{found[0]},caption))return null;
         return result;
     }
+    public static string DownloadsPanelState(IntPtr root,uint owner) {
+        CheckHost(root,owner);
+        IntPtr header=GetDlgItem(root,24);
+        if(!Owned(header,owner)||GetParent(header)!=root||GetDlgCtrlID(header)!=24||!ClassName(header).Equals("STATIC",StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Expected exact owned panel header");
+        if(!IsWindowVisible(header))return "NONE";
+        return ReadText(header)=="Загрузки"?"DOWNLOADS":"OTHER";
+    }
     public static string DownloadCaption(IntPtr root, uint owner, string filename, string state)
     {
-        if (filename != "fixture-16m.bin" && filename != "fixture-fast-16m.bin")
+        if (filename != "fixture-16m.bin" && filename != "fixture-fast-16m.bin" && filename != "fixture-1m.bin")
             throw new InvalidOperationException("Only local fixture names are allowed");
-        if (state != "Загружается" && state != "Пауза" && state != "Готово" && state != "Отменена")
+        if (state != "Загружается" && state != "Пауза" && state != "Готово" && state != "Отменена" &&
+            !(filename=="fixture-1m.bin"&&(state=="Прервана"||state=="Ошибка загрузки")))
             throw new InvalidOperationException("Only fixture download states are allowed");
         string prefix = filename + " · " + state + " · ";
         List<string> matches = new List<string>();
