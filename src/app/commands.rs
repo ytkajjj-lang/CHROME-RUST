@@ -6,10 +6,13 @@ impl App {
         // Maintain progress/cleanup regardless of panel visibility, but do not
         // allocate or format all download rows while the panel is closed.
         if self.panel == Panel::Downloads {
-            self.window.set_downloads(&self.downloads.poll());
+            if let Some(views) = self.downloads.poll_changed() {
+                self.window.set_downloads(&views);
+            }
         } else {
             self.downloads.maintain();
         }
+        self.tick_updates();
         while let Ok(result) = self.writer.reports.try_recv() {
             if let Err(e) = result {
                 self.status(&format!("Не удалось сохранить сессию: {e}"));
@@ -82,16 +85,12 @@ impl App {
                     self.ensure_active();
                 }
             }
-            Command::ToggleDownloads => self.set_panel(if self.panel == Panel::Downloads {
-                Panel::None
-            } else {
-                Panel::Downloads
-            }),
-            Command::ToggleBookmarks => self.set_panel(if self.panel == Panel::Bookmarks {
-                Panel::None
-            } else {
-                Panel::Bookmarks
-            }),
+            Command::ToggleDownloads => self.toggle_panel(Panel::Downloads),
+            Command::ToggleBookmarks => self.toggle_panel(Panel::Bookmarks),
+            Command::ToggleHistory => self.toggle_panel(Panel::History),
+            Command::ToggleHistoryRecording => self.toggle_history_recording(),
+            Command::ClearHistory => self.clear_history(),
+            Command::OpenHistory(url) => self.open_history(url),
             Command::ToggleBookmark => {
                 let t = self.model.active();
                 let (u, title) = (t.url.clone(), t.title.clone());
@@ -134,6 +133,11 @@ impl App {
                 }
             }
             Command::ExitFullscreen => self.leave_fullscreen(),
+            Command::ShowGpuStatus => self.show_gpu_status(),
+            Command::ToggleSettings => self.toggle_panel(Panel::Settings),
+            Command::CheckUpdates => self.start_update_check(true),
+            Command::ToggleAutoUpdateCheck => self.toggle_startup_update_check(),
+            Command::OpenUpdateRelease => self.open_verified_update(),
             Command::PauseDownload(id) => {
                 if let Err(e) = self.downloads.pause(id) {
                     self.status(&e.to_string());

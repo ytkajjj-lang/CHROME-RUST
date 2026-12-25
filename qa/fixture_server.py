@@ -23,6 +23,8 @@ DOWNLOADS = {
     "/slow-download": ("fixture-16m.bin", SLOW_DATA, 0.075),
     "/slow-download-cancel": ("fixture-16m.bin", SLOW_DATA, 0.075),
     "/large-download": ("fixture-fast-16m.bin", SLOW_DATA, 0.0),
+    # Separate long media workload: 512 × 64 KiB chunks, ~51 s nominal.
+    "/media-long-download": ("fixture-media-32m.bin", SLOW_DATA * 2, 0.1),
 }
 PIXEL = bytes.fromhex("47494638396101000100800000ffffff00000021f90401000000002c00000000010001000002024401003b")
 CHUNK = 65536
@@ -141,13 +143,23 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlsplit(self.path)
         route = parsed.path
         category = route if route in set(PAGES) | set(DOWNLOADS) | {
-            "/redirect", "/tone.wav", "/allowed.gif", "/blocked.gif", "/event", "/manifest.json", "/render-ready"
+            "/redirect", "/tone.wav", "/allowed.gif", "/blocked.gif", "/event", "/manifest.json", "/render-ready",
+            "/history-error", "/history-error-ready"
         } else "/unknown"
         headers, body, delay, status = {}, b"", 0.0, 200
         span = None
         if route in PAGES:
             body = PAGES[route]
             headers["Content-Type"] = "text/html; charset=utf-8"
+        elif route == "/history-error":
+            # Main-frame 404 still commits an HTML body and executes its own
+            # local marker. The history test must not treat it as a visit.
+            status = 404
+            headers["Content-Type"] = "text/html; charset=utf-8"
+            body = page("Fixture History Error", """<p>Local 404 regression fixture.</p>
+<script>fetch('/history-error-ready',{cache:'no-store'}).catch(()=>{});</script>""")
+        elif route == "/history-error-ready":
+            status = 204
         elif route in DOWNLOADS or route == "/tone.wav":
             if route in DOWNLOADS:
                 name, data, delay = DOWNLOADS[route]

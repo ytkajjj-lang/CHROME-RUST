@@ -321,3 +321,248 @@ fn last_tab_keeps_invariant_and_next_id() {
     assert_ne!(model.active_id(), previous);
     assert_eq!(model.tabs.len(), 1);
 }
+
+#[test]
+fn history_is_opt_in_and_disabled_profile_creates_no_history_file() {
+    let profile = TempProfile::new();
+    let mut model = Model::default();
+    assert!(!model.prefs.history_enabled);
+    assert!(!model.record_history("https://history-only.example/path", "No consent"));
+    assert!(model.history().is_empty());
+    model.save(&profile.0).unwrap();
+    assert!(!profile.0.join(HISTORY_FILE).exists());
+    let restored = Model::load(&profile.0);
+    assert!(!restored.prefs.history_enabled);
+    assert!(restored.history().is_empty());
+}
+
+#[test]
+fn history_keeps_only_http_paths_and_distinct_recent_entries() {
+    let profile = TempProfile::new();
+    let mut model = Model::default();
+    assert!(model.set_history_enabled(true));
+    for url in [
+        "file:///C:/test.html",
+        "about:blank",
+        "javascript:alert(1)",
+        "https://user:password@example.org/",
+        "https:///path",
+    ] {
+        assert!(!model.record_history_at(url, "Secret", 1));
+    }
+    assert!(model.record_history_at("https://history-only.example/one", "First title", 2));
+    assert!(model.record_history_at(
+        "https://history-only.example/two?q=secret#token",
+        "Sensitive search terms",
+        3
+    ));
+    assert!(model.record_history_at("https://history-only.example/one", "Updated", 4));
+    assert_eq!(model.history().len(), 2);
+    assert_eq!(model.history()[0].url, "https://history-only.example/one");
+    assert_eq!(model.history()[0].title, "Updated");
+    assert_eq!(model.history()[0].visited_unix, 4);
+    assert_eq!(model.history()[1].url, "https://history-only.example/two");
+    assert_eq!(model.history()[1].title, "");
+    assert!(!model.update_history_title("https://not-visited.example/", "Uncommitted"));
+    assert!(!model.update_history_title(
+        "https://history-only.example/two?q=secret#token",
+        "Not persisted"
+    ));
+    model.save(&profile.0).unwrap();
+    model.new_tab("https://example.com/");
+    model.save(&profile.0).unwrap();
+    let raw = fs::read_to_string(profile.0.join(HISTORY_FILE)).unwrap();
+    for denied in ["secret", "token", "Sensitive", "password", "?q="] {
+        assert!(!raw.contains(denied));
+    }
+    for name in [SESSION_FILE, BACKUP_FILE] {
+        assert!(
+            !fs::read_to_string(profile.0.join(name))
+                .unwrap()
+                .contains("history-only.example")
+        );
+    }
+    let restored = Model::load(&profile.0);
+    assert!(restored.prefs.history_enabled);
+    assert_eq!(restored.history(), model.history());
+}
+
+#[test]
+fn history_clear_removes_entries_and_only_app_owned_stale_temps() {
+    let profile = TempProfile::new();
+    let mut model = Model::default();
+    model.set_history_enabled(true);
+    model.record_history_at("https://history-only.example/path", "Clear me", 10);
+    model.save(&profile.0).unwrap();
+    let stale = profile.0.join(".history.json.42.17.tmp");
+    let unrelated = profile.0.join(".history.json.someone.17.tmp");
+    let keep = profile.0.join("download.bin");
+    fs::write(&stale, b"old app history").unwrap();
+    fs::write(&unrelated, b"unowned").unwrap();
+    fs::write(&keep, b"user file").unwrap();
+    assert!(model.clear_history());
+    model.save(&profile.0).unwrap();
+    assert!(!stale.exists());
+    assert_eq!(fs::read(&unrelated).unwrap(), b"unowned");
+    assert_eq!(fs::read(&keep).unwrap(), b"user file");
+    let restored = Model::load(&profile.0);
+    assert!(restored.prefs.history_enabled);
+    assert!(restored.history().is_empty());
+    assert!(
+        !fs::read_to_string(profile.0.join(HISTORY_FILE))
+            .unwrap()
+            .contains("history-only.example")
+    );
+}
+
+#[test]
+fn durable_disable_tombstone_wins_over_pre_disable_session_after_crash() {
+    let profile = TempProfile::new();
+    let mut model = Model::default();
+    model.set_history_enabled(true);
+    model.record_history_at("https://history-only.example/path", "Old", 10);
+    model.save(&profile.0).unwrap();
+    let before_disable = fs::read(profile.0.join(SESSION_FILE)).unwrap();
+    assert!(model.set_history_enabled(false));
+    assert!(model.history().is_empty());
+    // Model::save writes the history state first. Simulate process/power loss in
+    // between by leaving the old primary session bytes in place.
+    super::history::save_history(&profile.0, false, &[]).unwrap();
+    assert_eq!(
+        fs::read(profile.0.join(SESSION_FILE)).unwrap(),
+        before_disable
+    );
+    let restored = Model::load(&profile.0);
+    assert!(!restored.prefs.history_enabled);
+    assert!(restored.history().is_empty());
+    let raw = fs::read_to_string(profile.0.join(HISTORY_FILE)).unwrap();
+    assert!(!raw.contains("history-only.example"));
+    assert!(raw.contains("\"enabled\": false"));
+}
+
+#[test]
+fn uncommitted_opt_in_and_backup_recovery_fail_closed() {
+    let profile = TempProfile::new();
+    let mut model = Model::default();
+    model.save(&profile.0).unwrap();
+    model.set_history_enabled(true);
+    model.record_history_at("https://history-only.example/path", "Opt-in", 10);
+    // Crash during first consent save: history file written, old session still off.
+    super::history::save_history(&profile.0, true, model.history()).unwrap();
+    assert!(!Model::load(&profile.0).prefs.history_enabled);
+    model.save(&profile.0).unwrap();
+    model.new_tab("https://example.org/");
+    model.save(&profile.0).unwrap(); // backup had valid previous enabled preference
+    fs::write(profile.0.join(SESSION_FILE), b"corrupt").unwrap();
+    let mut recovered = Model::load(&profile.0);
+    assert!(!recovered.prefs.history_enabled);
+    assert!(recovered.history().is_empty());
+    recovered.save(&profile.0).unwrap();
+    assert!(
+        !fs::read_to_string(profile.0.join(HISTORY_FILE))
+            .unwrap()
+            .contains("history-only.example")
+    );
+    assert!(recovered.set_history_enabled(true));
+    assert!(recovered.history().is_empty());
+}
+
+#[test]
+fn history_corruption_does_not_restore_entries_or_opt_in() {
+    let profile = TempProfile::new();
+    let mut model = Model::default();
+    model.set_history_enabled(true);
+    model.save(&profile.0).unwrap();
+    fs::write(profile.0.join(HISTORY_FILE), b"corrupt").unwrap();
+    let restored = Model::load(&profile.0);
+    assert_eq!(restored.active().url, START_URL);
+    assert!(!restored.prefs.history_enabled);
+    assert!(restored.history().is_empty());
+}
+
+#[test]
+fn clearing_history_reports_io_failure_before_session_change() {
+    let profile = TempProfile::new();
+    let mut model = Model::default();
+    model.save(&profile.0).unwrap();
+    let primary = fs::read(profile.0.join(SESSION_FILE)).unwrap();
+    // Invalid path deliberately created inside temporary test-owned profile only.
+    fs::create_dir(profile.0.join(HISTORY_FILE)).unwrap();
+    model.set_history_enabled(true);
+    model.record_history_at("https://history-only.example/path", "Old", 10);
+    model.clear_history();
+    assert!(model.save(&profile.0).is_err());
+    assert_eq!(fs::read(profile.0.join(SESSION_FILE)).unwrap(), primary);
+    assert!(!Model::load(&profile.0).prefs.history_enabled);
+}
+
+#[test]
+fn history_bound_retains_most_recent_500_distinct_paths() {
+    let profile = TempProfile::new();
+    let mut model = Model::default();
+    model.set_history_enabled(true);
+    let count = super::history::MAX_HISTORY;
+    for i in 0..(count + 17) {
+        assert!(model.record_history_at(&format!("https://example.org/{i}"), "Page", i as u64));
+    }
+    assert_eq!(model.history().len(), count);
+    assert_eq!(
+        model.history().first().unwrap().visited_unix,
+        (count + 16) as u64
+    );
+    assert_eq!(model.history().last().unwrap().visited_unix, 17);
+    model.save(&profile.0).unwrap();
+    assert_eq!(Model::load(&profile.0).history(), model.history());
+}
+
+#[test]
+fn history_snapshot_cow_isolation_preserves_fifo_clear_semantics() {
+    let profile = TempProfile::new();
+    let mut model = Model::default();
+    model.set_history_enabled(true);
+    model.record_history_at("https://history-only.example/one", "One", 1);
+    let before = model.clone();
+    // UI snapshot clone must not copy the history vector or its strings.
+    assert!(std::sync::Arc::ptr_eq(&model.history, &before.history));
+    model.record_history_at("https://history-only.example/two", "Two", 2);
+    assert!(!std::sync::Arc::ptr_eq(&model.history, &before.history));
+    assert_eq!(before.history().len(), 1);
+    assert_eq!(model.history().len(), 2);
+    let queued = model.clone();
+    assert!(std::sync::Arc::ptr_eq(&model.history, &queued.history));
+    assert!(model.update_history_title("https://history-only.example/two", "Changed"));
+    assert_eq!(queued.history()[0].title, "Two");
+    let latest = model.clone();
+    assert!(model.clear_history());
+    assert!(model.history().is_empty());
+    assert_eq!(latest.history().len(), 2);
+    // Ordered writer: queued older snapshots are committed first, clear last.
+    before.save(&profile.0).unwrap();
+    queued.save(&profile.0).unwrap();
+    latest.save(&profile.0).unwrap();
+    model.save(&profile.0).unwrap();
+    assert!(Model::load(&profile.0).history().is_empty());
+}
+
+#[test]
+fn update_startup_opt_in_defaults_false_persists_and_fails_closed_on_backup() {
+    let profile = TempProfile::new();
+    let mut model = Model::default();
+    assert!(!model.prefs.check_updates_on_start);
+    model.save(&profile.0).unwrap();
+    assert!(!Model::load(&profile.0).prefs.check_updates_on_start);
+    model.prefs.check_updates_on_start = true;
+    model.save(&profile.0).unwrap();
+    assert!(Model::load(&profile.0).prefs.check_updates_on_start);
+    // A durable disable leaves an older true setting in the ordinary session
+    // backup. Corrupting the newer primary must not restore network consent.
+    model.prefs.check_updates_on_start = false;
+    model.save(&profile.0).unwrap();
+    assert!(!Model::load(&profile.0).prefs.check_updates_on_start);
+    let backup = fs::read_to_string(profile.0.join(BACKUP_FILE)).unwrap();
+    assert!(backup.contains("\"check_updates_on_start\": true"));
+    fs::write(profile.0.join(SESSION_FILE), b"corrupt").unwrap();
+    assert!(!Model::load(&profile.0).prefs.check_updates_on_start);
+    fs::write(profile.0.join(SESSION_FILE), br#"{"version":1,"tabs":[{"url":"https://example.org/"}],"active":0,"prefs":{"check_updates_on_start":"yes"}}"#).unwrap();
+    assert!(!Model::load(&profile.0).prefs.check_updates_on_start);
+}

@@ -37,9 +37,11 @@ mod commands;
 mod dialogs;
 mod entry;
 mod events;
+mod history;
 mod profile;
 mod resource;
 mod shutdown;
+mod updates;
 
 use dialogs::{ask, show_error};
 pub use entry::RunWinMain;
@@ -55,6 +57,7 @@ struct App {
     writer: Writer,
     dirty: bool,
     last_save: Instant,
+    history_since: Instant,
     life: Tracker,
     views: HashMap<i32, View>,
     // URL supplied with the asynchronous CreateBrowser call. If the user
@@ -66,6 +69,7 @@ struct App {
     blocker: Blocker,
     panel: Panel,
     fullscreen: bool,
+    updates: updates::UpdateController,
 }
 
 impl App {
@@ -92,6 +96,7 @@ impl App {
             writer,
             dirty: true,
             last_save: Instant::now(),
+            history_since: Instant::now(),
             life: Tracker::default(),
             views: HashMap::new(),
             creating_urls: HashMap::new(),
@@ -101,6 +106,7 @@ impl App {
             blocker,
             panel: Panel::None,
             fullscreen: false,
+            updates: updates::UpdateController::default(),
         };
         app.refresh_tabs();
         app.refresh_bookmarks();
@@ -108,6 +114,9 @@ impl App {
         app.window.show();
         app.focus_pending = Some(app.current_id());
         app.ensure_active();
+        if app.model.prefs.check_updates_on_start {
+            app.start_update_check(false);
+        }
         Ok(app)
     }
 }

@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from fixture_server import FixtureServer, Handler, manifest, parse_range, page
 
-DURATION = 120
+DURATION = 240
 SAMPLE_RATE = 16000
 PAGE_ROUTE = "/media-proof"
 WAV_ROUTE = "/media-proof.wav"
@@ -30,7 +30,7 @@ FIELDS = {"page", "seq", "kind", "seconds", "paused", "hidden", "trusted", "acti
 
 
 def tone_wav():
-    # 120 s of a quiet synthetic test signal, not music or captured audio.
+    # 240 s of a quiet synthetic test signal, not music or captured audio.
     period = b"".join(struct.pack("<h", round(1000 * math.sin(2 * math.pi * 440 * i / SAMPLE_RATE)))
                       for i in range(SAMPLE_RATE))
     buffer = io.BytesIO()

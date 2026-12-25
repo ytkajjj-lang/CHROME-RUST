@@ -70,6 +70,14 @@ public static class ChromeRustQaWin32
                     TimeoutMs, out result) == IntPtr.Zero)
             throw new InvalidOperationException("Native control message failed/timed out");
     }
+    [DllImport("kernel32.dll",SetLastError=true)]
+    static extern bool IsWow64Process2(IntPtr process,out ushort machine,out ushort native);
+    public static void AssertHostedProcessMachine(IntPtr process,bool expectX86) {
+        ushort machine,native;
+        if(!IsWow64Process2(process,out machine,out native) || native!=0x8664 ||
+           (expectX86 ? machine!=0x014c : machine!=0))
+            throw new InvalidOperationException("Actual hosted browser process architecture does not match expected AMD64/WOW64.");
+    }
     public static void ValidateRoot(IntPtr root, uint owner) { CheckHost(root, owner); }
     public static string Address(IntPtr root, uint owner)
     {
@@ -126,6 +134,169 @@ public static class ChromeRustQaWin32
     public static string StateControlText(IntPtr root, uint owner, int id)
     {
         return ReadText(StateControl(root, owner, id));
+    }
+    public static bool SettingsPanelOpen(IntPtr root,uint owner) {
+        CheckHost(root,owner);
+        IntPtr header=GetDlgItem(root,24);
+        if(!Owned(header,owner)||GetParent(header)!=root||!ClassName(header).Equals("STATIC",StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Expected owned panel header");
+        return IsWindowVisible(header) && ReadText(header)=="Настройки";
+    }
+    public static void ToggleSettingsPanel(IntPtr root,uint owner) {
+        CheckHost(root,owner);
+        IntPtr child=GetDlgItem(root,41);
+        CheckChild(root,owner,child,"BUTTON");
+        if(ReadText(child)!="Настройки (Ctrl+,)")
+            throw new InvalidOperationException("Unexpected settings toolbar caption");
+        Send(child,BmClick,0,IntPtr.Zero);
+    }
+    static IntPtr SettingsControl(IntPtr root,uint owner,int id,string expectedClass) {
+        if(id!=34 && id!=35 && id!=36 && id!=38)
+            throw new InvalidOperationException("Only local settings QA controls allowed");
+        if(!SettingsPanelOpen(root,owner)) throw new InvalidOperationException("Settings panel is not visible");
+        IntPtr child=GetDlgItem(root,id);
+        if(!Owned(child,owner)||GetParent(child)!=root||
+           !ClassName(child).Equals(expectedClass,StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Unexpected settings control ownership/class");
+        return child;
+    }
+    public static string SettingsAutoText(IntPtr root,uint owner) {
+        IntPtr child=SettingsControl(root,owner,35,"BUTTON");
+        CheckChild(root,owner,child,"BUTTON");
+        string text=ReadText(child);
+        if(text!="Автоматическая проверка обновлений при запуске: выключена" &&
+           text!="Автоматическая проверка обновлений при запуске: включена")
+            throw new InvalidOperationException("Unexpected startup check caption");
+        return text;
+    }
+    public static string SettingsStatus(IntPtr root,uint owner) {
+        return ReadText(SettingsControl(root,owner,38,"STATIC"));
+    }
+    public static bool SettingsReleaseAvailable(IntPtr root,uint owner) {
+        IntPtr child=SettingsControl(root,owner,36,"BUTTON");
+        if(ReadText(child)!="Открыть проверенный релиз")
+            throw new InvalidOperationException("Unexpected release action caption");
+        // Deliberately never click this control: no external page or download.
+        return IsWindowEnabled(child);
+    }
+    public static void PostSettingsAction(IntPtr root,uint owner,string kind) {
+        if(kind!="check" && kind!="enable" && kind!="disable")
+            throw new InvalidOperationException("Unexpected settings QA action");
+        IntPtr child=SettingsControl(root,owner,kind=="check"?34:35,"BUTTON");
+        CheckChild(root,owner,child,"BUTTON");
+        string caption=ReadText(child);
+        if((kind=="check" && caption!="Проверить обновления")||
+           (kind=="enable" && caption!="Автоматическая проверка обновлений при запуске: выключена")||
+           (kind=="disable" && caption!="Автоматическая проверка обновлений при запуске: включена"))
+            throw new InvalidOperationException("Settings action state mismatch");
+        if(!PostMessage(child,BmClick,UIntPtr.Zero,IntPtr.Zero))
+            throw new InvalidOperationException("Could not post exact settings command");
+    }
+    public static bool ConfirmOwnedUpdateOptIn(IntPtr root,uint owner) {
+        const string expected="Разрешить при запуске проверять публичные beta-релизы Chrome-Rust на GitHub? Проверка не входит в аккаунт, не скачивает и не запускает установщик.";
+        CheckHost(root,owner);
+        IntPtr dialog=GetWindow(root,GwEnabledPopup);
+        if(dialog==IntPtr.Zero || dialog==root) return false;
+        if(!Owned(dialog,owner)||GetWindow(dialog,GwOwner)!=root||ClassName(dialog)!="#32770"||
+           !IsWindowVisible(dialog)||ReadText(dialog)!="Chrome-Rust")
+            throw new InvalidOperationException("Unexpected update opt-in modal; not confirmed");
+        bool text=false;
+        var seen=new HashSet<IntPtr>();
+        for(IntPtr child=GetWindow(dialog,GwChild);
+            child!=IntPtr.Zero && seen.Add(child) && seen.Count<=64;
+            child=GetWindow(child,GwNext)) {
+            if(GetParent(child)==dialog && Owned(child,owner) &&
+               ClassName(child).Equals("STATIC",StringComparison.OrdinalIgnoreCase) && ReadText(child)==expected) text=true;
+        }
+        if(!text) throw new InvalidOperationException("Unexpected update consent text; not confirmed");
+        IntPtr yes=GetDlgItem(dialog,6);
+        if(!Owned(yes,owner)||GetParent(yes)!=dialog||!IsWindowVisible(yes)||!IsWindowEnabled(yes)||
+           !ClassName(yes).Equals("BUTTON",StringComparison.OrdinalIgnoreCase)||!Owned(dialog,owner)||GetWindow(dialog,GwOwner)!=root)
+            throw new InvalidOperationException("Expected exact owned opt-in confirmation button");
+        if(!PostMessage(yes,BmClick,UIntPtr.Zero,IntPtr.Zero))
+            throw new InvalidOperationException("Posting update consent failed");
+        return true;
+    }
+    public static bool HistoryPanelOpen(IntPtr root, uint owner)
+    {
+        CheckHost(root,owner);
+        IntPtr child=GetDlgItem(root,31);
+        if (!Owned(child,owner) || GetParent(child)!=root ||
+            !ClassName(child).Equals("BUTTON",StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Expected exact owned history control");
+        return IsWindowVisible(child);
+    }
+    static IntPtr HistoryControl(IntPtr root, uint owner, int id)
+    {
+        if(id!=30 && id!=31 && id!=32)
+            throw new InvalidOperationException("Only local history controls allowed");
+        IntPtr child=GetDlgItem(root,id);
+        CheckChild(root,owner,child,"BUTTON");
+        string caption=ReadText(child);
+        if((id==30 && caption!="История (Ctrl+H)") ||
+           (id==31 && caption!="Запись истории включена" && caption!="Запись истории выключена") ||
+           (id==32 && caption!="Очистить всю историю"))
+            throw new InvalidOperationException("Unexpected history control caption");
+        return child;
+    }
+    public static string HistoryRecordingText(IntPtr root,uint owner) {
+        return ReadText(HistoryControl(root,owner,31));
+    }
+    public static void ToggleHistoryPanel(IntPtr root,uint owner) {
+        Send(HistoryControl(root,owner,30),BmClick,0,IntPtr.Zero);
+    }
+    public static void PostHistoryAction(IntPtr root,uint owner,string kind) {
+        if(kind!="enable" && kind!="disable" && kind!="clear")
+            throw new InvalidOperationException("Unexpected history action");
+        IntPtr child=HistoryControl(root,owner,kind=="clear"?32:31);
+        if((kind=="enable" && ReadText(child)!="Запись истории выключена") ||
+           (kind=="disable" && ReadText(child)!="Запись истории включена"))
+            throw new InvalidOperationException("Recording toggle not in expected state");
+        // Confirmation is modal. Only queue one owned click, never block/retry.
+        if(!PostMessage(child,BmClick,UIntPtr.Zero,IntPtr.Zero))
+            throw new InvalidOperationException("Could not post history command");
+    }
+    public static bool ConfirmOwnedHistory(IntPtr root,uint owner,string kind) {
+        string expected;
+        if(kind=="enable") expected="Включить локальную историю? Сохраняются до 500 адресов посещённых HTTP(S)-страниц без параметров запроса и фрагментов. История не отправляется на сервер. Настройку можно отключить и очистить.";
+        else if(kind=="disable") expected="Отключить и очистить локальную историю? Текущие вкладки, закладки, cookies и кэш не удаляются.";
+        else if(kind=="clear") expected="Очистить локальную историю? Это не удалит вкладки, закладки, cookies или кэш.";
+        else throw new InvalidOperationException("Unexpected history confirmation");
+        CheckHost(root,owner);
+        IntPtr dialog=GetWindow(root,GwEnabledPopup);
+        if(dialog==IntPtr.Zero || dialog==root) return false;
+        if(!Owned(dialog,owner) || GetWindow(dialog,GwOwner)!=root ||
+           ClassName(dialog)!="#32770" || !IsWindowVisible(dialog) || ReadText(dialog)!="Chrome-Rust")
+            throw new InvalidOperationException("Unexpected owned history modal; not confirmed");
+        bool text=false;
+        var seen=new HashSet<IntPtr>();
+        for(IntPtr child=GetWindow(dialog,GwChild);
+            child!=IntPtr.Zero && seen.Add(child) && seen.Count<=64;
+            child=GetWindow(child,GwNext)) {
+            if(GetParent(child)==dialog && Owned(child,owner) &&
+               ClassName(child).Equals("STATIC",StringComparison.OrdinalIgnoreCase) && ReadText(child)==expected) text=true;
+        }
+        if(!text) throw new InvalidOperationException("Unexpected history prompt text");
+        IntPtr yes=GetDlgItem(dialog,6);
+        if(!Owned(yes,owner)||GetParent(yes)!=dialog||!IsWindowVisible(yes)||!IsWindowEnabled(yes)||
+           !ClassName(yes).Equals("BUTTON",StringComparison.OrdinalIgnoreCase)||!Owned(dialog,owner)||GetWindow(dialog,GwOwner)!=root)
+            throw new InvalidOperationException("Expected exact owned history confirmation button");
+        if(!PostMessage(yes,BmClick,UIntPtr.Zero,IntPtr.Zero))
+            throw new InvalidOperationException("Posting history confirmation failed");
+        return true;
+    }
+    public static void OpenFixtureHistoryRow(IntPtr root,uint owner,string caption) {
+        // Own synthetic loopback fixture only. Never read or click a user's history.
+        if(!System.Text.RegularExpressions.Regex.IsMatch(caption,@"^http://127\.0\.0\.1:[0-9]{1,5}/(one|two)$"))
+            throw new InvalidOperationException("Only redacted fixture row allowed");
+        var matches=new List<IntPtr>();
+        foreach(var child in DynamicButtons(root,owner)) {
+            if(ReadText(child)==caption) matches.Add(child);
+        }
+        if(matches.Count!=1) throw new InvalidOperationException("Fixture history row absent/ambiguous");
+        CheckChild(root,owner,matches[0],"BUTTON");
+        if(ReadText(matches[0])!=caption) throw new InvalidOperationException("Fixture history row changed");
+        Send(matches[0],BmClick,0,IntPtr.Zero);
     }
     // Do not enumerate top-level windows or act on arbitrary modal prompts. Only
     // the exact shutdown warning owned by our verified browser host is accepted.

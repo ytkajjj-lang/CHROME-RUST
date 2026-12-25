@@ -45,7 +45,23 @@ impl App {
             .set_adblock(self.model.prefs.ad_block_enabled, excepted);
     }
 
+    pub(super) fn toggle_panel(&mut self, target: Panel) {
+        // A panel retained beneath fullscreen is not currently visible.
+        // Opening it must first leave fullscreen, not toggle the hidden panel off.
+        let panel = if self.panel == target && !self.fullscreen {
+            Panel::None
+        } else {
+            target
+        };
+        self.set_panel(panel);
+    }
+
     pub(super) fn set_panel(&mut self, panel: Panel) {
+        // Toolbar commands remain useful when entered from a fullscreen page:
+        // make the requested panel visible instead of toggling a hidden panel.
+        if panel != Panel::None && self.fullscreen {
+            self.leave_fullscreen();
+        }
         self.panel = panel;
         self.window.set_panel(panel);
         if panel == Panel::Downloads {
@@ -53,6 +69,12 @@ impl App {
         }
         if panel == Panel::Bookmarks {
             self.refresh_bookmarks();
+        }
+        if panel == Panel::History {
+            self.refresh_history();
+        }
+        if panel == Panel::Settings {
+            self.refresh_settings();
         }
         self.sync_views();
     }

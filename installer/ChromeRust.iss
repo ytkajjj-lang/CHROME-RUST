@@ -8,6 +8,26 @@
   #error "OutputFolder must be specified."
 #endif
 
+#ifndef TargetArch
+  #define TargetArch "x64"
+#endif
+#if TargetArch != "x64" && TargetArch != "x86"
+  #error "TargetArch must be x64 or x86."
+#endif
+#if TargetArch == "x86"
+  #ifndef VersionFolder
+    #error "x86 requires a separate VersionFolder."
+  #endif
+  #ifndef ShortcutName
+    #error "x86 requires a separate ShortcutName."
+  #endif
+  #ifndef OutputName
+    #error "x86 requires a separate OutputName."
+  #endif
+  #ifndef SetupAppId
+    #error "x86 requires a separate SetupAppId."
+  #endif
+#endif
 #ifndef ProductVersion
   #define ProductVersion "0.1.0-beta.2"
 #endif
@@ -37,10 +57,19 @@ AppPublisherURL=https://github.com/ytkajjj-lang/CHROME-RUST
 DefaultDirName={localappdata}\Programs\Chrome-Rust\{#VersionFolder}
 DefaultGroupName={#ShortcutName}
 UninstallDisplayName=Chrome-Rust {#ProductVersion}
+#ifdef BrandIcon
+UninstallDisplayIcon={app}\browser\brand.ico
+SetupIconFile={#BrandIcon}
+#else
 UninstallDisplayIcon={app}\browser\chrome-rust.exe
+#endif
 PrivilegesRequired=lowest
+#if TargetArch == "x86"
+ArchitecturesAllowed=x86compatible
+#else
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+#endif
 MinVersion=10.0
 UsePreviousAppDir=no
 UsePreviousGroup=no
@@ -60,7 +89,7 @@ OutputDir={#OutputFolder}
 OutputBaseFilename={#OutputName}
 VersionInfoVersion={#NativeVersion}
 VersionInfoProductVersion={#NativeVersion}
-VersionInfoDescription=Chrome-Rust CEF Windows x64 {#ProductVersion} installer
+VersionInfoDescription=Chrome-Rust CEF Windows {#TargetArch} {#ProductVersion} installer
 SetupLogging=yes
 
 [Languages]
@@ -74,8 +103,13 @@ Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 Source: "{#PayloadDir}\*"; DestDir: "{app}\browser"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
+#ifdef BrandIcon
+Name: "{userprograms}\{#ShortcutName}"; Filename: "{app}\browser\chrome-rust.exe"; WorkingDir: "{app}\browser"; IconFilename: "{app}\browser\brand.ico"; Check: StartMenuAvailable
+Name: "{userdesktop}\{#ShortcutName}"; Filename: "{app}\browser\chrome-rust.exe"; WorkingDir: "{app}\browser"; IconFilename: "{app}\browser\brand.ico"; Tasks: desktopicon; Check: DesktopAvailable
+#else
 Name: "{userprograms}\{#ShortcutName}"; Filename: "{app}\browser\chrome-rust.exe"; WorkingDir: "{app}\browser"; Check: StartMenuAvailable
 Name: "{userdesktop}\{#ShortcutName}"; Filename: "{app}\browser\chrome-rust.exe"; WorkingDir: "{app}\browser"; Tasks: desktopicon; Check: DesktopAvailable
+#endif
 
 [Code]
 function IsSameOrUnder(const Child, Parent: String): Boolean;

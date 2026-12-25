@@ -4,7 +4,7 @@ param(
     [Parameter(Mandatory=$true)][string]$RequestLog,
     [Parameter(Mandatory=$true)][string]$DownloadDirectory,
     [Parameter(Mandatory=$true)][string]$QaDirectory,
-    [int]$TimeoutSeconds = 45
+    [int]$TimeoutSeconds = 90
 )
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Media smoke requires Windows.' }
@@ -14,7 +14,7 @@ if ($base -notmatch '^http://127\.0\.0\.1:[0-9]+$') { throw 'Only the isolated l
 $media = $Manifest.media_proof
 if (!$media -or $media.page_url -ne ($base + '/media-proof') -or
     $media.title -ne 'Fixture One' -or $media.button -ne 'Start fixture audio' -or
-    $media.duration_seconds -ne 120 -or $media.event_route -ne '/media-proof-event') {
+    $media.duration_seconds -ne 240 -or $media.event_route -ne '/media-proof-event') {
     throw 'Unexpected media fixture manifest.'
 }
 if (-not ('ChromeRustQaWin32' -as [type])) { Add-Type -Path (Join-Path $PSScriptRoot 'OwnedWin32.cs') }
@@ -28,6 +28,9 @@ $root = [IntPtr]$Browser.MainWindowHandle
 $resultFile = Join-Path $QaDirectory 'media-controls.json'
 $steps = New-Object System.Collections.Generic.List[object]
 $snapshots = New-Object System.Collections.Generic.List[object]
+$cpuIntervals = New-Object System.Collections.Generic.List[object]
+$captureReports = New-Object System.Collections.Generic.List[object]
+$gpuReports = New-Object System.Collections.Generic.List[object]
 $step = 'setup'
 $pageId = $null
 
@@ -68,16 +71,16 @@ function Assert-MediaPage {
 }
 function Address-Is([string]$Url) { return [ChromeRustQaWin32]::Address($root,$owner) -eq $Url }
 function Download-Completed {
-    return @(Get-Rows | Where-Object { $_.route -eq '/slow-download' -and $_.method -eq 'GET' -and
+    return @(Get-Rows | Where-Object { $_.route -eq '/media-long-download' -and $_.method -eq 'GET' -and
         $_.completed -eq $true -and $_.status -eq 200 }).Count -gt 0
 }
 function Download-Started {
-    return @(Get-Rows | Where-Object { $_.route -eq '/slow-download' -and $_.method -eq 'GET' -and
-        $_.status -eq 200 -and $_.bytes_planned -eq 16777216 }).Count -gt 0
+    return @(Get-Rows | Where-Object { $_.route -eq '/media-long-download' -and $_.method -eq 'GET' -and
+        $_.status -eq 200 -and $_.bytes_planned -eq 33554432 }).Count -gt 0
 }
 function Verified-Download {
-    $def = $Manifest.downloads.PSObject.Properties['/slow-download'].Value
-    if (!$def -or $def.filename -ne 'fixture-16m.bin' -or $def.bytes -ne 16777216 -or
+    $def = $Manifest.downloads.PSObject.Properties['/media-long-download'].Value
+    if (!$def -or $def.filename -ne 'fixture-media-32m.bin' -or $def.bytes -ne 33554432 -or
         $def.sha256 -notmatch '^[0-9a-f]{64}$') { throw 'Unexpected download manifest.' }
     $folders = @(Get-ChildItem -LiteralPath $DownloadDirectory -Directory | Where-Object {
         $_.Name -match ('^chrome-' + [regex]::Escape([string]$owner) + '-[0-9]+-[0-9]+$') -and
@@ -119,6 +122,7 @@ function Resource-Snapshot([string]$Phase) {
             $started = $p.StartTime.ToUniversalTime()
             if ($started -ne $item.started) { $exited++; continue }
             $rows.Add([pscustomobject]@{ pid=[uint32]$p.Id; parent_pid=[uint32]$item.parent;
+                started_utc=$started.ToString('o'); cpu_ticks=[int64]$p.TotalProcessorTime.Ticks;
                 private_bytes=[int64]$p.PrivateMemorySize64; working_set_bytes=[int64]$p.WorkingSet64 })
             try {
                 $children = @(Get-CimInstance -ClassName Win32_Process -Filter ("ParentProcessId = " + [uint32]$item.id) -Property ProcessId,ParentProcessId,CreationDate -ErrorAction Stop)
@@ -160,42 +164,156 @@ function Record-Pass([string]$Name,[object]$Details) {
     $steps.Add([pscustomobject]@{ test=$Name; result='PASS'; details=$Details })
     Write-Host "Media: PASS $Name"
 }
-function Wait-Advance([string]$Name, [scriptblock]$NativeState, [bool]$MustOverlapDownload = $false) {
-    # Establish the baseline *inside* the verified native phase, not from
-    # a preceding foreground sample queued before the tab/window was hidden.
+function Add-GpuObservation([string]$Phase,$Snapshot) {
+    # Diagnostic only, in hosted CI. Query command-line type only after exact
+    # creation-time/parent validation; retain neither raw commands nor LUIDs.
+    # No GPU class/data is a valid UNAVAILABLE result, never a decode PASS.
+    if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+        $gpuReports.Add([pscustomobject]@{phase=$Phase;status='SKIPPED';reason='not isolated hosted CI'})
+        return
+    }
+    $verified=@{}
+    $types=New-Object 'System.Collections.Generic.List[object]'
+    $typeUnavailable=0
+    foreach ($row in $Snapshot.processes) {
+        try {
+            $p=Get-Process -Id $row.pid -ErrorAction Stop
+            $started=$p.StartTime.ToUniversalTime()
+            $p.Dispose()
+            if ($started.ToString('o') -ne $row.started_utc) { continue }
+            $verified[[uint32]$row.pid]=$row.started_utc
+            if ($row.parent_pid -eq 0) { continue }
+            # Filter to this exact verified test child; never enumerate command lines.
+            $process=Get-CimInstance -ClassName Win32_Process -Filter ("ProcessId = {0} AND ParentProcessId = {1}" -f $row.pid,$row.parent_pid) -Property ProcessId,ParentProcessId,CreationDate,CommandLine -OperationTimeoutSec 3 -ErrorAction Stop
+            if (!$process -or [Math]::Abs((([DateTime]$process.CreationDate).ToUniversalTime()-$started).TotalMilliseconds) -gt 5) { $typeUnavailable++;continue }
+            $kind='other'
+            if ([string]$process.CommandLine -match '(?:^|\s)--type=(gpu-process|renderer|utility)(?:\s|$)') { $kind=$Matches[1] }
+            $types.Add([pscustomobject]@{pid=[uint32]$row.pid;type=$kind})
+        } catch { $typeUnavailable++ }
+    }
+    $counters=New-Object 'System.Collections.Generic.List[object]'
+    $counterStatus='UNAVAILABLE'
+    if ($verified.Count -gt 0) {
+        try {
+            # Filter by already validated PIDs in WMI before reading counter data.
+            $filter=(@($verified.Keys | ForEach-Object {"Name LIKE 'pid[_]${_}[_]%'"}) -join ' OR ')
+            $instances=@(Get-CimInstance -ClassName Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -Filter $filter -Property Name,UtilizationPercentage -OperationTimeoutSec 3 -ErrorAction Stop)
+            foreach ($instance in $instances) {
+                if ([string]$instance.Name -notmatch '^pid_([0-9]+)_.+_engtype_(3D|VideoDecode)$') { continue }
+                $counterPid=[uint32]$Matches[1];$engineType=$Matches[2]
+                if (!$verified.ContainsKey($counterPid)) { continue }
+                $p=Get-Process -Id $counterPid -ErrorAction SilentlyContinue
+                if (!$p) { continue }
+                try { if ($p.StartTime.ToUniversalTime().ToString('o') -ne $verified[$counterPid]) { continue } }
+                finally { $p.Dispose() }
+                $counters.Add([pscustomobject]@{pid=$counterPid;engine_type=$engineType;utilization_percent=[double]$instance.UtilizationPercentage})
+            }
+            if ($counters.Count -gt 0) { $counterStatus='OBSERVED' }
+        } catch { $counterStatus='UNAVAILABLE' }
+    }
+    $gpuReports.Add([pscustomobject]@{phase=$Phase;status=$counterStatus;
+        owned_gpu_process_observed=(@($types|Where-Object {$_.type -eq 'gpu-process'}).Count -gt 0);
+        owned_process_types=$types.ToArray();unavailable_process_types=$typeUnavailable;
+        owned_gpu_engine_samples=$counters.ToArray();
+        limitation='Presence of CEF GPU process/counters alone does not demonstrate hardware acceleration or video decode. Fixture is PCM, not video.'})
+}
+function Add-CPUInterval([string]$Phase, $Begin, $End) {
+    # Deliberately measure only identities present in both snapshots; never claim
+    # CPU from a process that started or exited between the endpoints.
+    $elapsed = ([DateTime]::Parse($End.end_utc).ToUniversalTime() - [DateTime]::Parse($Begin.end_utc).ToUniversalTime()).TotalSeconds
+    if ($elapsed -le 0) { throw 'Invalid CPU sample interval.' }
+    $byIdentity = @{}
+    foreach ($row in $Begin.processes) { $byIdentity["$($row.pid)/$($row.started_utc)"] = $row }
+    $matched = 0; $cpuTicks = [int64]0; $newCount = 0
+    foreach ($row in $End.processes) {
+        $key = "$($row.pid)/$($row.started_utc)"
+        if (!$byIdentity.ContainsKey($key)) { $newCount++; continue }
+        $delta = [int64]$row.cpu_ticks - [int64]$byIdentity[$key].cpu_ticks
+        if ($delta -lt 0) { throw 'Owned CPU counter regressed.' }
+        $cpuTicks += $delta; $matched++
+    }
+    if ($matched -lt 1) { throw 'No stable test-process CPU identities.' }
+    $cpuSeconds = $cpuTicks / [TimeSpan]::TicksPerSecond
+    $cpuIntervals.Add([pscustomobject]@{
+        phase=$Phase; interval_seconds=[Math]::Round($elapsed,3)
+        matched_processes=$matched; newly_seen_at_end=$newCount
+        missing_at_end=$Begin.process_count-$matched
+        matched_cpu_seconds=[Math]::Round($cpuSeconds,4)
+        one_core_percent=[Math]::Round(100*$cpuSeconds/$elapsed,2)
+        logical_processors=[Environment]::ProcessorCount
+        limitation='Matching PID and creation time only; CPU of transient or unmatched processes excluded. One-core percent may exceed 100.'
+    })
+}
+function Capture-Optional([string]$Phase, [string]$Url) {
+    # Capture only the explicitly owned HWND in disposable CI, never desktop or
+    # other windows. A hung/blank native PrintWindow is evidence unavailable,
+    # not a reason to use global screenshot capture.
+    if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+        $captureReports.Add([pscustomobject]@{phase=$Phase;status='SKIPPED';reason='not isolated hosted CI'})
+        return
+    }
+    if (!(Address-Is $Url) -or [ChromeRustQaMediaWindow]::Iconic($root,$owner)) { throw 'Incorrect fixture capture state.' }
+    $winPS = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
+    $helper = Join-Path $PSScriptRoot 'CaptureOwnedWindow.ps1'
+    $output = Join-Path $QaDirectory ("native-window-$Phase.png")
+    $capture = Start-Process -FilePath $winPS -ArgumentList @('-NoProfile','-NonInteractive','-STA','-File',('"' + $helper + '"'),'-RootHandle',([string]$root.ToInt64()),'-OwnerPid',([string]$owner),'-StartedUtc',($ownerStarted.ToString('o')),'-OutputPath',('"' + $output + '"')) -PassThru
+    try {
+        $ok = $capture.WaitForExit(15000)
+        if (!$ok) { Stop-Process -Id $capture.Id -Force -ErrorAction SilentlyContinue }
+        $status = if ($ok -and $capture.ExitCode -eq 0 -and (Test-Path -LiteralPath $output -PathType Leaf)) {'CAPTURED'} else {'UNAVAILABLE'}
+        $captureReports.Add([pscustomobject]@{phase=$Phase;status=$status;file=(Split-Path -Leaf $output);limitation='Only owned HWND PrintWindow; native compositor may omit CEF pixels.'})
+        Write-Host "Media native capture $Phase : $status"
+    } finally { $capture.Dispose() }
+}
+function Wait-Advance([string]$Name, [scriptblock]$NativeState, [string]$ResourcePhase, [bool]$MustOverlapDownload = $false, [double]$MinimumAdvance = 25.0) {
+    # Establish baseline *inside* the verified native phase. Require continuous
+    # native-state checks and reject completed download before elapsed proof.
     $phaseStart = [DateTime]::UtcNow
     Wait-Until "$Name initial in-phase sample" {
         Assert-MediaPage
         if (!(& $NativeState)) { return $false }
         $first = Latest-Media
         if (!$first -or $first.paused -or [DateTime]::Parse($first.time_utc).ToUniversalTime() -lt $phaseStart) { return $false }
-        if ($MustOverlapDownload -and (Download-Completed)) { return $false }
+        if ($MustOverlapDownload -and (Download-Completed)) { throw 'Download completed before in-phase media sample.' }
         return $true
     }
     $baseline = Latest-Media
+    Resource-Snapshot "$ResourcePhase-begin"
+    $begin = $snapshots[$snapshots.Count-1]
     Wait-Until $Name {
         Assert-MediaPage
-        if (!(& $NativeState)) { return $false }
+        if (!(& $NativeState)) { throw 'Native phase state changed before timeline proof.' }
+        if ($MustOverlapDownload -and (Download-Completed)) { throw 'Download completed before full overlap proof.' }
         $latest = Latest-Media
-        if (!$latest -or $latest.paused -or $latest.seconds -lt ($baseline.seconds + 2.5)) { return $false }
+        if (!$latest -or $latest.paused -or $latest.seconds -lt ($baseline.seconds + $MinimumAdvance)) { return $false }
         if ([DateTime]::Parse($latest.time_utc).ToUniversalTime() -lt $phaseStart) { return $false }
-        if ($MustOverlapDownload -and (Download-Completed)) { return $false }
         return $true
     }
     $last = Latest-Media
+    Resource-Snapshot "$ResourcePhase-end"
+    $finish = $snapshots[$snapshots.Count-1]
+    if (!(& $NativeState) -or ($MustOverlapDownload -and (Download-Completed))) { throw 'Phase ended before final owned resource snapshot.' }
+    Add-CPUInterval $ResourcePhase $begin $finish
     $buffering = @(Get-MediaRows | Where-Object { $_.event -in @('waiting','stalled') -and $_.sequence -ge $baseline.sequence -and $_.sequence -le $last.sequence }).Count
     Record-Pass $Name ([pscustomobject]@{
         page_id=$pageId; baseline_seconds=$baseline.seconds; final_seconds=$last.seconds;
+        minimum_advance_seconds=$MinimumAdvance
         elapsed_wall_seconds=[Math]::Round(([DateTime]::UtcNow-$phaseStart).TotalSeconds,2);
-        page_hidden=$last.hidden; buffering_events=$buffering
+        page_hidden=$last.hidden; buffering_events=$buffering;
         native_condition_verified=$true; download_in_progress=$MustOverlapDownload
     })
 }
+
 try {
     $step = 'idle-one resource baseline'
     Wait-Until $step { (Address-Is ($base+'/one')) -and [ChromeRustQaWin32]::TitleCount($root,$owner,'Fixture One') -eq 1 -and [ChromeRustQaWin32]::DynamicButtonCount($root,$owner) -eq 2 }
-    Start-Sleep -Seconds 2
-    Resource-Snapshot 'idle-one'
+    Resource-Snapshot 'idle-one-begin'
+    $idleBegin = $snapshots[$snapshots.Count-1]
+    Start-Sleep -Seconds 5
+    Resource-Snapshot 'idle-one-end'
+    Add-CPUInterval 'idle-one' $idleBegin $snapshots[$snapshots.Count-1]
+    Capture-Optional 'one' ($base+'/one')
+    Add-GpuObservation 'idle-one' $snapshots[$snapshots.Count-1]
     Record-Pass $step $null
 
     $step = 'media page trusted native Play'
@@ -219,26 +337,26 @@ try {
         $playing = @(Get-MediaRows | Where-Object { $_.event -eq 'playing' -and !$_.paused })
         return $gestures.Count -eq 1 -and $playing.Count -ge 1 -and (Latest-Media).seconds -ge 2
     }
-    Resource-Snapshot 'media-playing-foreground'
     Record-Pass $step ([pscustomobject]@{page_id=$pageId; trusted=$true; activated=$true; seconds=(Latest-Media).seconds})
+    Capture-Optional 'media' $media.page_url
+    Wait-Advance 'foreground playback baseline' { Address-Is $media.page_url } 'media-playing-foreground' $false 5
+    Add-GpuObservation 'media-playing-foreground' $snapshots[$snapshots.Count-1]
 
     $step = 'media advances while other tab active'
     [ChromeRustQaWin32]::ClickStatic($root,$owner,15)
     Wait-Until 'second tab created' { [ChromeRustQaWin32]::DynamicButtonCount($root,$owner) -eq 4 }
     [ChromeRustQaWin32]::Navigate($root,$owner,($base+'/two'))
     Wait-Until 'second tab active' { (Address-Is ($base+'/two')) -and [ChromeRustQaWin32]::TitleCount($root,$owner,'Fixture Two') -eq 1 }
-    Wait-Advance $step { Address-Is ($base+'/two') }
-    Resource-Snapshot 'media-playing-background-tab'
+    Wait-Advance $step { Address-Is ($base+'/two') } 'media-playing-background-tab'
+    Add-GpuObservation 'media-playing-background-tab' $snapshots[$snapshots.Count-1]
 
     $step = 'media advances while download in progress'
     if ((Download-Started) -or (Verified-Download)) { throw 'Fixture download already started.' }
-    [ChromeRustQaWin32]::Navigate($root,$owner,($base+'/slow-download'))
+    [ChromeRustQaWin32]::Navigate($root,$owner,($base+'/media-long-download'))
     Wait-Until 'paced download starts' { (Download-Started) -and !(Download-Completed) }
-    Resource-Snapshot 'media-playing-background-download'
-    if (Download-Completed) { throw 'Download completed before overlapping resource sample; not proof.' }
-    Wait-Advance $step { !(Address-Is $media.page_url) } $true
+    Wait-Advance $step { !(Address-Is $media.page_url) } 'media-playing-background-download' $true
     Wait-Until 'paced download file verified' { (Download-Completed) -and (Verified-Download) }
-    Record-Pass 'download SHA256' ([pscustomobject]@{verified=$true; bytes=16777216})
+    Record-Pass 'download SHA256' ([pscustomobject]@{verified=$true; bytes=33554432})
 
     $step = 'media advances while host minimized'
     [ChromeRustQaWin32]::SelectTab($root,$owner,'Fixture One')
@@ -246,8 +364,7 @@ try {
     [ChromeRustQaMediaWindow]::Minimize($root,$owner)
     try {
         Wait-Until 'native host minimized' { [ChromeRustQaMediaWindow]::Iconic($root,$owner) }
-        Wait-Advance $step { [ChromeRustQaMediaWindow]::Iconic($root,$owner) }
-        Resource-Snapshot 'media-playing-minimized'
+        Wait-Advance $step { [ChromeRustQaMediaWindow]::Iconic($root,$owner) } 'media-playing-minimized'
         if (![ChromeRustQaMediaWindow]::Iconic($root,$owner)) { throw 'Host restored before screenshot-free metric snapshot.' }
     } finally { [ChromeRustQaMediaWindow]::Restore($root,$owner) }
     Wait-Until 'host restored' { ![ChromeRustQaMediaWindow]::Iconic($root,$owner) }
@@ -278,12 +395,12 @@ try {
     }
     Record-Pass $step @{ new_http_and_renderer_callback=$true; committed_session_autosave=$true }
 
-    [pscustomobject]@{ status='PASS'; steps=$steps.ToArray(); resource_snapshots=$snapshots.ToArray();
+    [pscustomobject]@{ status='PASS'; steps=$steps.ToArray(); resource_snapshots=$snapshots.ToArray(); cpu_intervals=$cpuIntervals.ToArray(); capture_reports=$captureReports.ToArray(); gpu_observations=$gpuReports.ToArray();
         limitation='Trusted local PCM HTMLMediaElement timeline advanced. Not hardware audio capture, YouTube, FPS, or measured resource savings. Memory samples sum only owned process private/working-set counters; shared pages can be counted more than once.' } |
         ConvertTo-Json -Depth 7 | Set-Content -LiteralPath $resultFile -Encoding utf8
 } catch {
     $steps.Add([pscustomobject]@{ test=$step; result='FAIL'; error=$_.Exception.Message })
-    [pscustomobject]@{ status='FAIL'; steps=$steps.ToArray(); resource_snapshots=$snapshots.ToArray(); limitation='No autoplay override, DOM injection, or global input fallback.' } |
+    [pscustomobject]@{ status='FAIL'; steps=$steps.ToArray(); resource_snapshots=$snapshots.ToArray(); cpu_intervals=$cpuIntervals.ToArray(); capture_reports=$captureReports.ToArray(); gpu_observations=$gpuReports.ToArray(); limitation='No autoplay override, DOM injection, or global input fallback.' } |
         ConvertTo-Json -Depth 7 | Set-Content -LiteralPath $resultFile -Encoding utf8
     throw
 }

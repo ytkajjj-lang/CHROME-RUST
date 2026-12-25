@@ -1,10 +1,13 @@
+import hashlib
 import io
+import time
 import threading
 import unittest
 import wave
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from fixture_server import DOWNLOADS
 from media_fixture import (DURATION, SAMPLE_RATE, TONE, PAGE_ROUTE, EVENT_ROUTE, WAV_ROUTE,
                            MediaFixtureServer, media_manifest, parse_event)
 
@@ -30,6 +33,31 @@ class MediaFixtureTests(unittest.TestCase):
                     event() + "&seq=2", event(seconds="NaN")):
             with self.subTest(bad=bad):
                 self.assertIsNone(parse_event(bad))
+
+    def test_long_media_download_contract(self):
+        route = "/media-long-download"
+        name, data, delay = DOWNLOADS[route]
+        self.assertEqual((name, len(data)), ("fixture-media-32m.bin", 32 * 1024 * 1024))
+        self.assertGreaterEqual(delay * (len(data) // 65536 - 1), 45)
+        with MediaFixtureServer() as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                entry = media_manifest(server.base_url)["downloads"][route]
+                self.assertEqual(entry, {"filename": name, "bytes": len(data),
+                                         "sha256": hashlib.sha256(data).hexdigest()})
+                with urlopen(Request(server.base_url + route, method="HEAD"), timeout=3) as response:
+                    self.assertEqual(int(response.headers["Content-Length"]), len(data))
+                    self.assertEqual(response.headers["Content-Disposition"], f'attachment; filename="{name}"')
+                    self.assertEqual(response.read(), b"")
+                start = time.monotonic()
+                with urlopen(Request(server.base_url + route, headers={"Range":"bytes=0-262143"}), timeout=3) as response:
+                    self.assertEqual(response.status, 206)
+                    self.assertEqual(response.read(), data[:262144])
+                self.assertGreaterEqual(time.monotonic() - start, 0.25)
+            finally:
+                server.shutdown()
+                thread.join(3)
 
     def test_native_user_gesture_fixture_has_no_autoplay_attribute(self):
         with MediaFixtureServer() as server:

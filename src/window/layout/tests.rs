@@ -23,7 +23,15 @@ fn desktop_and_narrow_toolbar_never_overlaps_or_leaves_bounds() {
                 for panel in [false, true] {
                     let p = chrome_layout(w, h, dpi, false, panel);
                     let mut items = p.nav.to_vec();
-                    items.push(p.address);
+                    items.push(p.address_shell);
+                    inside(p.address, w, h);
+                    assert!(
+                        p.address.x >= p.address_shell.x
+                            && p.address.y >= p.address_shell.y
+                            && p.address.x + p.address.w <= p.address_shell.x + p.address_shell.w
+                            && p.address.y + p.address.h <= p.address_shell.y + p.address_shell.h
+                    );
+                    inside(p.toolbar, w, h);
                     items.extend(p.tools);
                     items.push(p.viewport);
                     for (i, &item) in items.iter().enumerate() {
@@ -51,6 +59,11 @@ fn readable_address_in_compact_and_full_width() {
                 p.address
             );
             assert!(p.address.h >= scale(dpi, 24));
+            assert!(
+                p.tools
+                    .iter()
+                    .all(|r| r.usable() && r.w >= scale(dpi, 28) && r.h >= scale(dpi, 32))
+            );
             assert!(p.viewport.h >= scale(dpi, 230));
         }
     }
@@ -139,4 +152,28 @@ fn panel_keyboard_and_wheel_offsets_clamp_to_last_full_page() {
             max_start: 0
         }
     );
+}
+
+#[test]
+fn history_header_reserves_controls_and_rows() {
+    for dpi in [96, 120, 144, 192, 240] {
+        assert!(panel_list_top(dpi, true) >= scale(dpi, 91));
+        assert!(panel_list_top(dpi, true) > panel_list_top(dpi, false));
+        let h = scale(dpi, 370);
+        let p = chrome_layout(scale(dpi, 420), h, dpi, false, true);
+        assert!(p.viewport.h - panel_list_top(dpi, true) >= scale(dpi, 100));
+    }
+}
+
+#[test]
+fn settings_wrapped_status_is_bounded_and_responsive() {
+    let t = "Обновление проверено. Доступен проверенный релиз браузера, файл открывается только по вашему запросу.";
+    for dpi in [96, 120, 144, 192, 240] {
+        let narrow = wrapped_text_dip(t, scale(dpi, 160), dpi, 96);
+        let wide = wrapped_text_dip(t, scale(dpi, 320), dpi, 96);
+        assert!(narrow >= wide);
+        assert!((24..=96).contains(&wide));
+        assert!((24..=96).contains(&narrow));
+        assert_eq!(wrapped_text_dip("", scale(dpi, 200), dpi, 96), 24);
+    }
 }

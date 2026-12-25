@@ -49,6 +49,15 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(h["location"], "/two")
         self.assertEqual(body, b"")
 
+    def test_history_error_fixture(self):
+        status, _, body = self.request("/history-error")
+        self.assertEqual(status, 404)
+        self.assertIn(b"/history-error-ready", body)
+        status, _, body = self.request("/history-error-ready")
+        self.assertEqual((status, body), (204, b""))
+        self.assertTrue(any(r.get("route") == "/history-error" and r.get("status") == 404 and
+                            r.get("completed") is True for r in self.server.records))
+
     def test_script_execution_marker_route(self):
         status, _, body = self.request("/one")
         self.assertEqual(status, 200)

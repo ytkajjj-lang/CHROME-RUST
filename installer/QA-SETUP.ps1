@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory=$true)][string]$SmokeScript,
     [ValidateSet('Chrome-Rust','Chrome-Rust CEF')][string]$AppName = 'Chrome-Rust',
     [string]$ShortcutRelativePath = 'Chrome-Rust beta.2.lnk',
-    [ValidateSet('0.1.0-beta.2','0.1.0-beta.3')][string]$Version = '0.1.0-beta.2',
+    [ValidateSet('0.1.0-beta.2','0.1.0-beta.3','0.1.0-beta.4')][string]$Version = '0.1.0-beta.2',
+    [ValidateSet('x64','x86')][string]$Architecture='x64',
     [int]$TimeoutSeconds = 180
 )
 $ErrorActionPreference = 'Stop'
@@ -246,11 +247,19 @@ try {
     $shell=New-Object -ComObject WScript.Shell
     $link=$shell.CreateShortcut($shortcut)
     if ([IO.Path]::GetFullPath($link.TargetPath) -ne [IO.Path]::GetFullPath($browserExe)) { throw 'Shortcut target mismatch.' }
+    if ($Version -eq '0.1.0-beta.4') {
+        $icon=[string]$link.IconLocation
+        if ($icon -notmatch '^(.*),\s*0$') { throw 'Unexpected beta.4 shortcut icon index.' }
+        $iconFile=$Matches[1].Trim().Trim('"')
+        if ([IO.Path]::GetFullPath($iconFile) -ne [IO.Path]::GetFullPath((Join-Path $browserDir 'brand.ico')) -or
+            !(Test-Path -LiteralPath $iconFile -PathType Leaf)) { throw 'Beta.4 shortcut did not reference the verified bundled brand icon.' }
+        Pass-Step 'owned shortcut references bundled brand icon'
+    }
     Pass-Step 'interactive install and owned shortcut'
 
     $phase='installed CEF smoke'
     $env:TEMP=$evidence; $env:TMP=$evidence
-    & $browserSmoke -Exe $browserExe -StartupSeconds 120 -Extended
+    & $browserSmoke -Exe $browserExe -Architecture $Architecture -StartupSeconds 120 -Extended
     $env:TEMP=$oldTemp; $env:TMP=$oldTmp
     Pass-Step 'installed browser extended local CEF smoke and normal exit'
 

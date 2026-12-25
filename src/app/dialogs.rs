@@ -30,3 +30,28 @@ pub(super) fn show_error(hwnd: Option<HWND>, text: &str) {
         );
     }
 }
+
+impl App {
+    pub(super) fn show_gpu_status(&self) {
+        let setting = match crate::cef_browser::hardware_acceleration_pref() {
+            Some(true) => "Включено (настройка Chromium)",
+            Some(false) => "Выключено (настройка Chromium)",
+            None => "Неизвестно (настройка недоступна)",
+        };
+        let message = format!(
+            "Аппаратное ускорение: {setting}\n\nДвижок: CEF / Chromium 158, архитектура {}.\nНастройка не доказывает аппаратное декодирование текущего видео.\n\nПроверка: откройте Диспетчер задач → Производительность → GPU → Video Decode и сравните график во время воспроизведения и на паузе.\nВ YouTube откройте «Статистику для сисадминов» и проверьте только поле Codecs (av01 / vp09 / avc1). GTX 1050 Ti не имеет аппаратного декодера AV1; VP9 поддерживается при подходящем драйвере и профиле. CEF сам выбирает доступный путь.\n\nБраузер не изменял настройки GPU, список совместимости, профиль или кодеки.",
+            std::env::consts::ARCH,
+        );
+        let title = wide("Chrome-Rust — Графика и видео");
+        let text = wide(&message);
+        // SAFETY: this is a read-only owned native dialog, both buffers live through the call.
+        unsafe {
+            MessageBoxW(
+                Some(self.window.hwnd()),
+                PCWSTR(text.as_ptr()),
+                PCWSTR(title.as_ptr()),
+                MB_OK | windows::Win32::UI::WindowsAndMessaging::MB_ICONINFORMATION,
+            );
+        }
+    }
+}

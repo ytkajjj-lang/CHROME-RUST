@@ -212,6 +212,7 @@ pub fn create_view(
         commands: Rc::downgrade(&commands),
         browser: Rc::new(RefCell::new(None)),
         load_outcome: Rc::new(RefCell::new(None)),
+        commit: Rc::new(RefCell::new(Default::default())),
         pending_dialog: Rc::new(RefCell::new(None)),
         downloads,
     };

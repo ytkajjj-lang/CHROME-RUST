@@ -21,6 +21,9 @@ impl State {
             (0x25, false, _, true) => Command::Back,
             (0x27, false, _, true) => Command::Forward,
             (0x4a, true, _, false) => Command::ToggleDownloads,
+            (0x48, true, _, false) => Command::ToggleHistory,
+            (0x47, true, true, false) => Command::ShowGpuStatus,
+            (0xbc, true, false, false) => Command::ToggleSettings,
             (0x44, true, _, false) => Command::ToggleBookmark,
             (0x42, true, _, false) => Command::ToggleBookmarks,
             (0x7a, false, _, false) => Command::ToggleFullscreen,
@@ -46,13 +49,19 @@ impl State {
         // If a focused row has scrolled out of view, retain keyboard control on
         // the first/last visible row instead of losing focus into the host.
         if was_panel && !focusable(focused) {
-            let candidates: Vec<_> = self
-                .panel_rows
-                .borrow()
-                .iter()
-                .flat_map(|r| r.controls.iter().copied())
-                .filter(|&h| focusable(h))
-                .collect();
+            let candidates: Vec<_> = if self.panel.get() == Panel::Settings {
+                self.settings_handles()
+                    .into_iter()
+                    .filter(|&h| focusable(h))
+                    .collect()
+            } else {
+                self.panel_rows
+                    .borrow()
+                    .iter()
+                    .flat_map(|r| r.controls.iter().copied())
+                    .filter(|&h| focusable(h))
+                    .collect()
+            };
             let target = if down {
                 candidates.first()
             } else {
@@ -68,9 +77,18 @@ impl State {
         }
     }
     pub(super) fn panel_control(&self, hwnd: Handle) -> bool {
-        [ID_PANEL_UP, ID_PANEL_DOWN, ID_PANEL_CLOSE, ID_PANEL_HEADER]
-            .into_iter()
-            .any(|id| self.h(id) == hwnd)
+        [
+            ID_PANEL_UP,
+            ID_PANEL_DOWN,
+            ID_PANEL_CLOSE,
+            ID_PANEL_HEADER,
+            ID_HISTORY_RECORD,
+            ID_HISTORY_CLEAR,
+            ID_HISTORY_INFO,
+        ]
+        .into_iter()
+        .any(|id| self.h(id) == hwnd)
+            || self.settings_control(hwnd)
             || self
                 .panel_rows
                 .borrow()
@@ -79,22 +97,27 @@ impl State {
     }
     pub(super) fn panel_page(&self, down: bool) {
         let line = self.scale(27);
-        let heights: Vec<_> = self
-            .panel_rows
-            .borrow()
-            .iter()
-            .map(|r| {
-                if r.controls.len() > 1 {
-                    line * 2 + self.scale(3)
-                } else {
-                    line + self.scale(3)
-                }
-            })
-            .collect();
+        let heights: Vec<_> = if self.panel.get() == Panel::Settings {
+            self.settings_heights().to_vec()
+        } else {
+            self.panel_rows
+                .borrow()
+                .iter()
+                .map(|r| {
+                    if r.controls.len() > 1 {
+                        line * 2 + self.scale(3)
+                    } else {
+                        line + self.scale(3)
+                    }
+                })
+                .collect()
+        };
         let view = self.viewport();
         let scroll = layout::panel_scroll(
             &heights,
-            view.bottom - view.top - self.scale(40),
+            view.bottom
+                - view.top
+                - layout::panel_list_top(self.dpi.get(), self.panel.get() == Panel::History),
             self.panel_offset.get(),
         );
         self.scroll_panel_rows(down, (scroll.end - scroll.start).max(1));
@@ -120,14 +143,22 @@ impl State {
                 ID_MARK,
                 ID_BOOKMARKS,
                 ID_DOWNLOADS,
+                ID_HISTORY,
                 ID_ADBLOCK,
                 ID_EXCEPTION,
                 ID_UNLOAD,
                 ID_FULL,
                 ID_CLOSE,
+                ID_SETTINGS_GEAR,
                 ID_PANEL_UP,
                 ID_PANEL_DOWN,
                 ID_PANEL_CLOSE,
+                ID_HISTORY_RECORD,
+                ID_HISTORY_CLEAR,
+                ID_SETTINGS_CHECK,
+                ID_SETTINGS_AUTO,
+                ID_SETTINGS_RELEASE,
+                ID_SETTINGS_GPU,
             ]
             .into_iter()
             .map(|id| self.h(id)),

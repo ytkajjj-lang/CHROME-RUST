@@ -118,10 +118,10 @@ impl Window {
         if !changed {
             let old = s.tabs.borrow();
             if old.len() == tabs.len()
-                && old.iter().zip(tabs).all(|(t, v)| {
-                    t.id == v.id
-                        && t.title == format!("{}{}", if v.audible { "♫ " } else { "" }, v.title)
-                })
+                && old
+                    .iter()
+                    .zip(tabs)
+                    .all(|(t, v)| t.id == v.id && t.title == v.title && t.audible == v.audible)
             {
                 return;
             }
@@ -129,13 +129,19 @@ impl Window {
         let mut previous = mem::take(&mut *s.tabs.borrow_mut());
         let mut new = Vec::new();
         for view in tabs {
-            let title = format!("{}{}", if view.audible { "♫ " } else { "" }, view.title);
+            let title = view.title.clone();
             let t = if let Some(i) = previous.iter().position(|t| t.id == view.id) {
                 let mut old = previous.remove(i);
                 if old.title != title {
                     set_text(old.hwnd, &title);
                     set_text(old.close, &format!("Закрыть вкладку: {title}"));
                     old.title = title;
+                }
+                if old.audible != view.audible {
+                    old.audible = view.audible;
+                    unsafe {
+                        InvalidateRect(old.hwnd, ptr::null(), 0);
+                    }
                 }
                 old
             } else {
@@ -153,6 +159,7 @@ impl Window {
                 TabControl {
                     id: view.id,
                     title,
+                    audible: view.audible,
                     hwnd,
                     close,
                 }

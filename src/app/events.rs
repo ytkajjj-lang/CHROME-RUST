@@ -18,11 +18,10 @@ impl App {
                 let current = self.key(id) == Some(key);
                 match self.life.on_created(key, browser_id, current) {
                     Created::Attach => {
-                        let _ = view.set_visible(false);
-                        if id != self.current_id() {
-                            self.window.show_tab_container(id, false);
-                        }
-                        let _ = view.resize(self.local_rect());
+                        // This registered container is already hidden while
+                        // creating. sync_views selects and sizes the exact
+                        // active view; dormant tabs resize on activation.
+                        self.window.show_tab_container(id, false);
                         if let Some(t) = self.model.tab(id)
                             && initial.as_deref() != Some(t.url.as_str())
                         {
@@ -168,13 +167,25 @@ impl App {
                     tab_id: id,
                     generation,
                 };
-                let allow = self.life.is_shutting_down()
+                let mut allow = self.life.is_shutting_down()
                     || ask(
                         self.window.hwnd(),
                         "Страница предупреждает о несохранённых изменениях. Продолжить?",
                     );
                 if !callback.is_pending() {
                     return;
+                }
+                // A download can start while a beforeunload modal is open.
+                // Protect only the exact pending tab/unload close, not normal
+                // navigation or the explicitly confirmed application shutdown.
+                if allow
+                    && !self.life.is_shutting_down()
+                    && self.key(id) == Some(key)
+                    && matches!(self.life.state(key), Some(State::Closing { browser_id: closing, reason: Reason::Tab | Reason::Unload }) if closing == browser_id)
+                    && self.downloads.active_for_tab(id)
+                {
+                    allow = false;
+                    self.status("Началась загрузка. Закрытие вкладки отменено.");
                 }
                 if !allow {
                     self.life.cancel_close(key, browser_id);
@@ -245,6 +256,21 @@ impl App {
                         self.status("Переход завершён или отменён.");
                     }
                 }
+            }
+            BrowserEvent::Committed {
+                id,
+                generation,
+                browser_id,
+                url,
+                title,
+                committed_at,
+            } if self.valid(id, generation)
+                && self.life.live_browser(Key {
+                    tab_id: id,
+                    generation,
+                }) == Some(browser_id) =>
+            {
+                self.record_history(&url, &title, committed_at);
             }
             BrowserEvent::Audio {
                 id,

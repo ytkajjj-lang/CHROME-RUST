@@ -1,6 +1,6 @@
 //! Native CEF handler and app-facing download manager; browser transfers the bytes.
 use super::{
-    model::{Action, Pending, Speed, State},
+    model::{Action, CleanupRetry, MaintenanceGate, Pending, Speed, State, evict_excess},
     paths::{clean_empty_reservation, reserve, safe_filename},
     registry::LocalRegistry,
 };
@@ -24,7 +24,7 @@ struct Item {
     speed: Speed,
     pending: Option<Pending>,
     unconfirmed: bool,
-    cleanup_attempts: u8,
+    cleanup: CleanupRetry,
 }
 impl Item {
     fn active(&self) -> bool {
@@ -103,6 +103,7 @@ struct Inner {
     next_id: u64,
     directory: Option<PathBuf>,
     items: Vec<Item>,
+    gate: MaintenanceGate,
 }
 
 thread_local! {
@@ -126,6 +127,7 @@ impl DownloadManager {
             next_id: 1,
             directory,
             items: Vec::new(),
+            gate: MaintenanceGate::default(),
         }));
         let key = MANAGERS.with(|registry| registry.borrow_mut().register(&state));
         Self(state, key)
@@ -138,53 +140,75 @@ impl DownloadManager {
             .map(|state| Self(state, key))
     }
     pub fn maintain(&self) {
-        // Evict old terminal history; release callback references outside RefCell borrow.
+        // Idle path only borrows a tiny gate. No row scans or path allocations.
         let (evicted, cleanup) = {
             let mut inner = self.0.borrow_mut();
+            let Some(mut prune) = inner.gate.begin() else {
+                return;
+            };
             let now = Instant::now();
             let root = inner.directory.clone();
             let mut cleanup = Vec::new();
+            let mut recurring = false;
+            let mut view_changed = false;
             for item in &mut inner.items {
                 if item.pending.is_some_and(|p| p.expired(now)) {
+                    let before = item.active();
                     item.pending = None;
                     item.unconfirmed = true;
+                    prune |= before != item.active();
+                    view_changed = true;
                 }
-                item.speed
-                    .sample(now, item.received, item.state == State::Running);
-                // Chromium owns partial data. After confirmed cancellation only,
-                // make a few bounded attempts to remove the now-empty reserved dir.
+                if item.state == State::Running {
+                    view_changed |= item.speed.sample(now, item.received, true);
+                    recurring = true; // also decays speed during a stalled transfer
+                }
+                recurring |= item.pending.is_some();
+                // Native engine owns partial data. Only remove an already-empty
+                // reservation after confirmed cancellation, with timed retries.
                 if item.state == State::Cancelled
-                    && item.cleanup_attempts < 5
+                    && item.cleanup.pending()
                     && let (Some(root), Some(selected)) = (&root, &item.selected)
                 {
-                    item.cleanup_attempts += 1;
-                    cleanup.push((item.id, root.clone(), selected.clone()));
-                }
-            }
-            let mut done = 0;
-            let mut removed = Vec::new();
-            for index in (0..inner.items.len()).rev() {
-                if !inner.items[index].active() {
-                    done += 1;
-                    if done > MAX_COMPLETED {
-                        removed.push(inner.items.remove(index));
+                    if item.cleanup.attempt(now) {
+                        cleanup.push((item.id, root.clone(), selected.clone()));
                     }
+                    recurring |= item.cleanup.pending();
                 }
             }
-            (removed, cleanup)
+            let evicted = if prune {
+                evict_excess(&mut inner.items, MAX_COMPLETED, Item::active)
+            } else {
+                Vec::new()
+            };
+            view_changed |= !evicted.is_empty();
+            inner.gate.finish(recurring, view_changed);
+            (evicted, cleanup)
         };
         drop(evicted);
         for (id, root, selected) in cleanup {
             if clean_empty_reservation(&root, id, &selected)
                 && let Some(item) = self.0.borrow_mut().items.iter_mut().find(|i| i.id == id)
             {
-                item.cleanup_attempts = 5;
+                item.cleanup.complete();
             }
         }
     }
+    /// Force a full snapshot on panel open or explicitly requested inspection.
     pub fn poll(&self) -> Vec<DownloadView> {
         self.maintain();
-        self.0.borrow().items.iter().rev().map(Item::view).collect()
+        let mut inner = self.0.borrow_mut();
+        let _ = inner.gate.take_view_changed();
+        inner.items.iter().rev().map(Item::view).collect()
+    }
+    /// Incremental panel tick: an unchanged settled history costs no row work.
+    pub fn poll_changed(&self) -> Option<Vec<DownloadView>> {
+        self.maintain();
+        let mut inner = self.0.borrow_mut();
+        if !inner.gate.take_view_changed() {
+            return None;
+        }
+        Some(inner.items.iter().rev().map(Item::view).collect())
     }
     pub fn has_active(&self) -> bool {
         self.0.borrow().items.iter().any(Item::active)
@@ -227,8 +251,11 @@ impl DownloadManager {
                 item.callback.clone()
             }
             .ok_or_else(|| "Загрузка завершена".to_owned())?;
+            let before = item.active();
             item.pending = Some(Pending::new(action, Instant::now()));
             item.unconfirmed = false;
+            let membership_changed = before != item.active();
+            inner.gate.changed(membership_changed);
             callback
         };
         // No borrow of app state while CEF may schedule or execute its UI task.
@@ -252,18 +279,29 @@ impl DownloadManager {
     pub fn tab_closed(&self, tab: u64) {
         let callbacks = {
             let mut inner = self.0.borrow_mut();
-            inner
+            let mut changed = false;
+            let mut membership_changed = false;
+            let now = Instant::now();
+            let callbacks = inner
                 .items
                 .iter_mut()
                 .filter(|i| i.tab == tab)
                 .filter_map(|i| {
-                    if i.active() {
+                    let active = i.active();
+                    if active {
                         i.state = State::Failed;
+                        let _ = i.speed.sample(now, i.received, false);
                     }
+                    membership_changed |= active;
+                    changed |= active || i.pending.is_some() || i.callback.is_some();
                     i.pending = None;
                     i.callback.take()
                 })
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            if changed {
+                inner.gate.changed(membership_changed);
+            }
+            callbacks
         };
         drop(callbacks);
     }

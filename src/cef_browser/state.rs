@@ -1,4 +1,5 @@
 //! UI-thread storage, event queue and single-use beforeunload replies.
+use super::commit::CommitProof;
 use super::view::View;
 use crate::app_types::{Command, WAKE};
 use crate::downloads::DownloadManager;
@@ -57,6 +58,15 @@ pub enum BrowserEvent {
         generation: u64,
         success: bool,
         message: String,
+    },
+    /// Confirmed successful committed main-frame HTTP(S) navigation.
+    Committed {
+        id: u64,
+        generation: u64,
+        browser_id: i32,
+        url: String,
+        title: String,
+        committed_at: std::time::Instant,
     },
     Audio {
         id: u64,
@@ -121,6 +131,7 @@ pub(super) struct UiState {
     pub(super) commands: Weak<RefCell<VecDeque<Command>>>,
     pub(super) browser: BrowserSlot,
     pub(super) load_outcome: LoadOutcome,
+    pub(super) commit: Rc<RefCell<CommitProof>>,
     pub(super) pending_dialog: Rc<RefCell<Option<BeforeUnloadPrompt>>>,
     pub(super) downloads: DownloadManager,
 }

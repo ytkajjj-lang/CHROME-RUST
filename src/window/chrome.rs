@@ -79,11 +79,13 @@ impl State {
             ID_MARK,
             ID_BOOKMARKS,
             ID_DOWNLOADS,
+            ID_HISTORY,
             ID_ADBLOCK,
             ID_EXCEPTION,
             ID_UNLOAD,
             ID_FULL,
             ID_CLOSE,
+            ID_SETTINGS_GEAR,
         ];
         for (id, r) in right.into_iter().zip(layout.tools) {
             self.place_box(self.h(id), r, !full);
@@ -129,6 +131,42 @@ impl State {
             s(25),
             panel_on,
         );
+        let history = panel_on && self.panel.get() == Panel::History;
+        let button_space = (panel_w - s(17)).max(0);
+        let record_width = button_space * 3 / 5;
+        let clear_width = (button_space - record_width).max(0);
+        self.place(
+            self.h(ID_HISTORY_RECORD),
+            view.right + s(7),
+            view.top + s(38),
+            record_width,
+            s(30),
+            history,
+        );
+        self.place(
+            self.h(ID_HISTORY_CLEAR),
+            view.right + s(7) + record_width + s(3),
+            view.top + s(38),
+            clear_width,
+            s(30),
+            history,
+        );
+        self.place(
+            self.h(ID_HISTORY_INFO),
+            view.right + s(8),
+            view.top + s(71),
+            (panel_w - s(16)).max(0),
+            s(20),
+            history,
+        );
+        let settings = panel_on && self.panel.get() == Panel::Settings;
+        self.place_settings(settings, view);
+        if settings {
+            unsafe {
+                InvalidateRect(self.hwnd.get(), ptr::null(), 1);
+            }
+            return;
+        }
         let rows: Vec<_> = self
             .panel_rows
             .borrow()
@@ -146,7 +184,7 @@ impl State {
                 }
             })
             .collect();
-        let mut y = view.top + s(40);
+        let mut y = view.top + layout::panel_list_top(self.dpi.get(), history);
         let scroll = layout::panel_scroll(&heights, view.bottom - y, self.panel_offset.get());
         self.panel_offset.set(scroll.start);
         unsafe {
@@ -185,13 +223,7 @@ impl State {
         }
     }
     pub(super) fn init(&self) -> Result<()> {
-        let edit = self.create(
-            ID_EDIT,
-            "EDIT",
-            "",
-            WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL,
-            None,
-        )?;
+        let edit = self.create(ID_EDIT, "EDIT", "", WS_TABSTOP | ES_AUTOHSCROLL, None)?;
         // Single-line native edit remains editable/accessible; an empty address has a useful cue.
         unsafe {
             SendMessageW(
@@ -203,6 +235,7 @@ impl State {
         }
         self.create(ID_STATUS, "STATIC", "Готово", 0, None)?;
         self.create(ID_PANEL_HEADER, "STATIC", "", 0, None)?;
+        self.create(ID_HISTORY_INFO, "STATIC", "", 0, None)?;
         for (id, label, glyph, command) in [
             (ID_BACK, "Назад (Alt+←)", "←", Some(Command::Back)),
             (ID_FORWARD, "Вперёд (Alt+→)", "→", Some(Command::Forward)),
@@ -231,6 +264,24 @@ impl State {
                 "Загрузки (Ctrl+J)",
                 "↓",
                 Some(Command::ToggleDownloads),
+            ),
+            (
+                ID_HISTORY,
+                "История (Ctrl+H)",
+                "◷",
+                Some(Command::ToggleHistory),
+            ),
+            (
+                ID_HISTORY_RECORD,
+                "Запись истории выключена",
+                "Запись: выкл.",
+                Some(Command::ToggleHistoryRecording),
+            ),
+            (
+                ID_HISTORY_CLEAR,
+                "Очистить всю историю",
+                "Очистить",
+                Some(Command::ClearHistory),
             ),
             (
                 ID_ADBLOCK,
@@ -274,6 +325,13 @@ impl State {
         ] {
             self.named_button(id, label, glyph, command)?;
         }
+        self.named_button(
+            ID_SETTINGS_GEAR,
+            "Настройки (Ctrl+,)",
+            "⚙",
+            Some(Command::ToggleSettings),
+        )?;
+        self.init_settings()?;
         self.relayout();
         Ok(())
     }

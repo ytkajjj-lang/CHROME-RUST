@@ -24,6 +24,16 @@ fn allowed_engine_navigation(raw: &str) -> bool {
         ) || (url.scheme() == "about" && matches!(url.path(), "blank" | "srcdoc"))
     })
 }
+fn history_url(raw: &str) -> Option<String> {
+    if !allowed_address(raw) {
+        return None;
+    }
+    let url = url::Url::parse(raw).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && url.username().is_empty()
+        && url.password().is_none())
+    .then(|| raw.to_owned())
+}
 fn popup_url(url: Option<&CefString>) -> Option<String> {
     let url = url?.to_string();
     if allowed_address(&url)
@@ -71,7 +81,7 @@ wrap_display_handler! {
 wrap_load_handler! {
     pub(super) struct TabLoad { key: TabKey }
     impl LoadHandler {
-        fn on_loading_state_change(&self, _browser: Option<&mut Browser>, is_loading: i32, back: i32, forward: i32) {
+        fn on_loading_state_change(&self, browser: Option<&mut Browser>, is_loading: i32, back: i32, forward: i32) {
             send_event(self.key, BrowserEvent::NavState { id: self.key.id, generation: self.key.generation, back: back != 0, forward: forward != 0 });
             // CEF guarantees the final loading-state callback follows all
             // OnLoadError / OnLoadEnd calls, including errors after commit.
@@ -83,11 +93,27 @@ wrap_load_handler! {
                         Err(message) => (false, message),
                     };
                     state.send(BrowserEvent::NavigationCompleted { id: self.key.id, generation: self.key.generation, success, message });
+                    let browser_id = browser.as_ref().map(|b| b.identifier());
+                    let same_browser = browser_id.is_some() && state.browser.borrow().as_ref()
+                        .is_some_and(|b| Some(b.identifier()) == browser_id);
+                    let actual = browser.as_ref().filter(|_| same_browser)
+                        .and_then(|b| b.main_frame())
+                        .filter(|f| f.is_main() != 0 && f.is_valid() != 0)
+                        .and_then(|f| history_url(&CefString::from(&f.url()).to_string()));
+                    let committed = state.commit.borrow_mut().finish(actual.as_deref(), success);
+                    if let (Some(browser_id), Some(url)) = (browser_id, committed) {
+                        // CEF title notifications are not reliably tied to a
+                        // particular main-frame document. Don't attach a previous
+                        // page's title (or untrusted pending-page metadata).
+                        state.send(BrowserEvent::Committed { id: self.key.id, generation: self.key.generation,
+                            browser_id, url, title: String::new(), committed_at: std::time::Instant::now() });
+                    }
                 }
         }
-        fn on_load_end(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, _http_status_code: i32) {
-            if !frame.is_some_and(|frame| frame.is_main() != 0) { return; }
+        fn on_load_end(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, http_status_code: i32) {
+            let Some(frame) = frame.filter(|frame| frame.is_main() != 0) else { return; };
             if let Some(state) = ui_state(self.key) {
+                state.commit.borrow_mut().loaded(history_url(&CefString::from(&frame.url()).to_string()), http_status_code);
                 let mut outcome = state.load_outcome.borrow_mut();
                 if outcome.is_none() || outcome.as_ref().is_some_and(|result| result.as_ref().is_err_and(|e| e.is_empty())) { *outcome = Some(Ok(())); }
             }
@@ -98,6 +124,7 @@ wrap_load_handler! {
             // ERR_ABORTED also means a download / user navigated away. Do not
             // report a network error or replace a more precise blocked URL.
             if let Some(state) = ui_state(self.key) {
+                state.commit.borrow_mut().fail();
                 if sys::cef_errorcode_t::from(error_code) == sys::cef_errorcode_t::ERR_ABORTED {
                     let mut outcome = state.load_outcome.borrow_mut();
                     if outcome.is_none() { *outcome = Some(Err(String::new())); }
@@ -122,6 +149,7 @@ wrap_request_handler! {
             let allowed = allowed_engine_navigation(&uri);
             if frame.is_some_and(|frame| frame.is_main() != 0)
                 && let Some(state) = ui_state(self.key) {
+                    state.commit.borrow_mut().begin(allowed);
                     if allowed {
                         *state.load_outcome.borrow_mut() = None;
                     } else {
@@ -147,6 +175,7 @@ wrap_request_handler! {
         }
         fn on_render_process_terminated(&self, _browser: Option<&mut Browser>, status: TerminationStatus,
             error_code: i32, error_string: Option<&CefString>) {
+            if let Some(state) = ui_state(self.key) { state.commit.borrow_mut().fail(); }
             let text = error_string.map(CefString::to_string).unwrap_or_default();
             send_event(self.key, BrowserEvent::ProcessFailed { id: self.key.id, generation: self.key.generation,
                 message: format!("Процесс рендеринга CEF остановлен ({status:?}, {error_code}): {text}") });
@@ -205,5 +234,23 @@ mod tests {
         assert!(allowed_engine_navigation("blob:https://example.com/test"));
         assert!(!allowed_engine_navigation("mailto:test@example.com"));
         assert!(!allowed_engine_navigation("ms-settings:display"));
+    }
+    #[test]
+    fn history_uses_only_valid_credential_free_network_urls() {
+        assert_eq!(
+            history_url("https://example.com/one").as_deref(),
+            Some("https://example.com/one")
+        );
+        for url in [
+            "about:blank",
+            "blob:https://example.com/test",
+            "https://user:password@example.com/",
+            "https://user@example.com/",
+            "https://:password@example.com/",
+            "https://example.com/\n",
+            "chrome-error://chromewebdata/",
+        ] {
+            assert!(history_url(url).is_none(), "{url}");
+        }
     }
 }

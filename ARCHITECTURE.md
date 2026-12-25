@@ -1,4 +1,4 @@
-# Архитектура Chrome-Rust CEF beta.3
+# Архитектура Chrome-Rust CEF beta.4
 
 **Один main, много маленьких исходных модулей.** Rust оболочка и официальный постоянно обновляемый CEF Chromium runtime поставляются вместе. Не переписанный с нуля Chromium и не Edge/WebView2.
 
@@ -50,3 +50,17 @@ native Win32 controls → CommandQueue (UI thread)
 Поставляемые официальные CEF DLL, .pak, V8 snapshot, ICU и locales **должны находиться в одной runtime директории рядом с chrome-rust.exe и chrome-rust.dll**. Это штатный sandbox bootstrap, а не монолит исходников. Профиль и браузерные файлы раздельны: %LOCALAPPDATA%\ChromeRust (CEF/cache, JSON), Downloads\Chrome-Rust. Установщик использует отдельный per-user Programs\Chrome-Rust version directory, uninstaller не удаляет profile/downloads.
 
 Реальные совместимость YouTube, OpenGL/DirectX/video decoding, 8GB/GTX1050Ti latency, долгий idle во время игры, защита media/DRM требуют отдельных тестов. Обходов DRM/авторизации/античитов нет.
+
+## Дополнения beta.4
+
+- `model/history.rs`: ограниченная локальная opt-in история, редактирование адресов, отдельный файл с подтверждением включённого состояния. При копировании снимка модели история разделяет данные через `Arc` и использует copy-on-write. Повреждённая или резервная сессия не включает историю.
+- `cef_browser/commit.rs`: доказательство успешного top-level HTTP(S) перехода; `app/history.rs` принимает только точный live browser+generation и callback после последнего изменения согласия. `app/profile.rs` упорядочивает явные операции очистки/включения/выключения после предыдущих снимков и ждёт результат записи.
+- `downloads/model.rs`: dirty/maintenance gate и ограниченные по времени повторы очистки уже пустой папки. Нативный UI обновляется только по изменившемуся снимку; обычная пауза/возобновление всё ещё подтверждаются callback CEF.
+- `app/resource.rs` повторно проверяет тот же browser/generation и отсутствие активной загрузки после согласия и перед закрытием, `app/events.rs` учитывает загрузку, появившуюся при beforeunload. Неавтоматическая выгрузка не прерывает неизвестную медиасессию без явного согласия.
+- Нативное окно по-прежнему управляет реальными дочерними CEF HWND; векторный дизайн собственной оболочки не заменяет GPU-композитор Chromium. Никаких принудительных codec/DRM/GPU-флагов.
+
+### Проверка обновлений и архитектуры
+
+- `update/{mod,protocol,winhttp}.rs`: типизированный SemVer-beta выбор новой версии той же архитектуры, точный публичный GitHub API без аккаунта, ограниченные HTTPS-ответы/redirects и SHA-256 sidecar, WinHTTP с проверкой сертификатов и без cookies/auth. `app/updates.rs`: один worker только по ручному запросу или сохранённому явному startup opt-in. Выбор ссылки на официальный release — только после подтверждения пользователем. Ни установщик, ни произвольные файлы этим механизмом не скачиваются/исполняются.
+- `window/settings.rs` и векторные icon assets: реальные нативные контролы, доступные подписи/команды, `Ctrl+,`/gear и read-only GPU/status диагностика. Совместимость с Win32 x86 обеспечивается корректным ABI указателей и реальным отдельным CEF PE32 комплектом; x64 bootstrap остаётся неизменным.
+- `tools/prepare_cef.py`, `tools/package_cef.py`, `BUILD-WINDOWS.ps1` параметризованы x64/x86; каждый runtime pin, PE machine/optional-header и точный `RunWinMain` named code export валидируются отдельно. Установщики не смешивают разрядности; CI x86 проверяет реальный WOW64, CI x64 — настоящий x64 процесс, оба запускают из распакованного verified ZIP и из интерактивного Setup.

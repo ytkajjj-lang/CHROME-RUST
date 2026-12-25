@@ -60,6 +60,9 @@ pub(super) unsafe extern "system" fn child_proc(
             return CallWindowProcW(orig, hwnd, msg, w, l);
         };
         let is_edit = hwnd == state.h(ID_EDIT);
+        if is_edit && (msg == WM_SETFOCUS || msg == WM_KILLFOCUS) {
+            state.invalidate_address_shell();
+        }
         match msg {
             WM_MOUSEMOVE => state.hover_control(hwnd),
             WM_MOUSELEAVE | WM_NCDESTROY => state.clear_hover(hwnd),
@@ -117,7 +120,11 @@ pub(super) unsafe extern "system" fn child_proc(
                 || w == 13
                 || (is_edit
                     && (w == 1
-                        || (GetKeyState(0x11) < 0 && matches!(w, 2 | 4 | 10 | 12 | 18 | 20 | 23)))))
+                        || (GetKeyState(0x11) < 0
+                            && (matches!(w, 2 | 4 | 10 | 12 | 18 | 20 | 23)
+                                || (w == 8 && GetKeyState(0x48) < 0)
+                                || (w == 7 && GetKeyState(0x10) < 0 && GetKeyState(0x47) < 0)
+                                || (w == 0x2c && GetKeyState(0xbc) < 0))))))
         {
             return 0;
         }
@@ -149,6 +156,14 @@ pub(super) unsafe extern "system" fn window_proc(
         };
         match msg {
             WM_CREATE => 0,
+            WM_SYSCOMMAND if w & 0xfff0 == SETTINGS_MENU_COMMAND => {
+                state.emit(Command::ToggleSettings);
+                0
+            }
+            WM_SYSCOMMAND if w & 0xfff0 == GPU_MENU_COMMAND => {
+                state.emit(Command::ShowGpuStatus);
+                0
+            }
             WM_CLOSE => {
                 state.emit(Command::CloseWindow);
                 0
@@ -239,6 +254,8 @@ pub(super) unsafe extern "system" fn window_proc(
                 } else if id == ID_PANEL_CLOSE && code == 0 {
                     state.emit(match state.panel.get() {
                         Panel::Bookmarks => Command::ToggleBookmarks,
+                        Panel::History => Command::ToggleHistory,
+                        Panel::Settings => Command::ToggleSettings,
                         _ => Command::ToggleDownloads,
                     });
                 } else if code == 0 {
@@ -254,7 +271,7 @@ pub(super) unsafe extern "system" fn window_proc(
                 0
             }
             WM_ERASEBKGND => {
-                FillRect(w as Handle, &rect(hwnd), state.bg);
+                state.paint_chrome(w as Handle);
                 1
             }
             WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => {
@@ -275,51 +292,7 @@ pub(super) unsafe extern "system" fn window_proc(
                 }
             }
             WM_DRAWITEM if l != 0 => {
-                let item = &*(l as *const DrawItem);
-                let (selected, display) = {
-                    let controls = state.controls.borrow();
-                    controls
-                        .get(&(item.id as usize))
-                        .map_or((false, None), |c| (c.selected, c.display.clone()))
-                };
-                let brush = if selected || item.state & ODS_SELECTED != 0 {
-                    state.active_bg
-                } else {
-                    state.button_bg
-                };
-                FillRect(item.dc, &item.rect, brush);
-                SetBkMode(item.dc, 1);
-                SetTextColor(
-                    item.dc,
-                    if item.state & ODS_DISABLED != 0 {
-                        MUTED
-                    } else if selected {
-                        ACCENT
-                    } else {
-                        TEXT
-                    },
-                );
-                let old = SelectObject(item.dc, state.font());
-                let mut text = wide(&display.unwrap_or_else(|| get_text(item.hwnd)));
-                let mut r = item.rect;
-                r.left += state.scale(3);
-                r.right -= state.scale(3);
-                DrawTextW(
-                    item.dc,
-                    text.as_mut_ptr(),
-                    -1,
-                    &mut r,
-                    0x1 | 0x4 | 0x20 | 0x800 | 0x8000,
-                ); // CENTER|VCENTER|SINGLELINE|NOPREFIX|END_ELLIPSIS
-                SelectObject(item.dc, old);
-                if item.state & ODS_FOCUS != 0 {
-                    let mut r = item.rect;
-                    r.left += 2;
-                    r.top += 2;
-                    r.right -= 2;
-                    r.bottom -= 2;
-                    DrawFocusRect(item.dc, &r);
-                }
+                state.paint_button(&*(l as *const DrawItem));
                 1
             }
             _ => DefWindowProcW(hwnd, msg, w, l),

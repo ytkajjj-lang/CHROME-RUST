@@ -131,6 +131,8 @@ pub(super) fn sanitized_preferences(prefs: &Preferences) -> Preferences {
         .collect();
     Preferences {
         ad_block_enabled: prefs.ad_block_enabled,
+        history_enabled: prefs.history_enabled,
+        check_updates_on_start: prefs.check_updates_on_start,
         ad_block_exceptions,
     }
 }

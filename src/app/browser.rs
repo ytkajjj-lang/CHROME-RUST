@@ -92,19 +92,17 @@ impl App {
 
     pub(super) fn sync_views(&self) {
         let active = self.current_id();
-        for t in &self.model.tabs {
-            if t.id != active {
-                self.window.show_tab_container(t.id, false);
-                if let Some(view) = self.view(t.id) {
-                    let _ = view.set_visible(false);
-                }
-            }
-        }
         if let Some(view) = self.active_view() {
-            self.window.resize_tab_container(active);
+            // The window registry already hides all sibling containers and
+            // places the active parent. Do not ShowWindow and resize the same
+            // HWND a second (or third) time. CEF remains loaded and unmuted.
             let _ = view.resize(self.local_rect());
-            let _ = view.set_visible(true);
             self.window.show_tab_container(active, true);
+        } else {
+            // A lazy/creating tab must not display the previous loaded page.
+            for tab in &self.model.tabs {
+                self.window.show_tab_container(tab.id, false);
+            }
         }
     }
 

@@ -2,12 +2,15 @@
 use crate::navigation::{BLANK_URL, NEW_TAB_TITLE, START_URL, is_allowed_navigation_url};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+use std::sync::Arc;
 
+mod history;
 mod sanitize;
 mod storage;
 #[cfg(test)]
 mod tests;
 
+pub use history::{HISTORY_FILE, HistoryEntry};
 use sanitize::{safe_persist_url, safe_title};
 pub use storage::{BACKUP_FILE, SESSION_FILE};
 
@@ -53,6 +56,8 @@ pub struct Bookmark {
 pub struct Preferences {
     pub ad_block_enabled: bool,
     pub ad_block_exceptions: Vec<String>,
+    pub history_enabled: bool,
+    pub check_updates_on_start: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -70,6 +75,7 @@ pub struct Model {
     active: u64,
     next_id: u64,
     closed: VecDeque<(usize, SavedTab)>,
+    history: Arc<Vec<HistoryEntry>>,
 }
 
 impl Default for Model {
@@ -89,6 +95,7 @@ impl Model {
             active: 0,
             next_id: 1,
             closed: VecDeque::new(),
+            history: Arc::new(Vec::new()),
         }
     }
 

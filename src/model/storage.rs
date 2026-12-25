@@ -1,4 +1,5 @@
 //! Versioned profile snapshots, record-level recovery and atomic file replacement.
+use super::history::{load_history, save_history};
 use super::sanitize::{safe_persist_url, safe_title, sanitized_bookmarks, sanitized_preferences};
 use super::{Bookmark, MAX_BOOKMARKS, MAX_TABS, Model, Preferences, SavedTab, Tab};
 use crate::navigation::{BLANK_URL, NEW_TAB_TITLE, START_URL};
@@ -91,6 +92,14 @@ fn decode_preferences<'de, D: Deserializer<'de>>(d: D) -> Result<Preferences, D:
         .map(Vec::as_slice)
         .unwrap_or_default();
     let raw = Preferences {
+        check_updates_on_start: value
+            .get("check_updates_on_start")
+            .and_then(Value::as_bool)
+            .unwrap_or_default(),
+        history_enabled: value
+            .get("history_enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or_default(),
         ad_block_enabled: value
             .get("ad_block_enabled")
             .and_then(Value::as_bool)
@@ -105,13 +114,31 @@ fn decode_preferences<'de, D: Deserializer<'de>>(d: D) -> Result<Preferences, D:
 }
 
 impl Model {
-    /// Reads only the app's session files. A corrupt/missing primary may fall back
-    /// to the last known-good backup. Loading never writes or repairs the profile.
+    /// Reads the app's session files and, only with confirmed opt-in, history.
+    /// A corrupt/missing primary may recover tabs/preferences from backup, but
+    /// cannot revive a previous history opt-in. Loading never writes the profile.
     pub fn load(profile: &Path) -> Self {
-        read_session(&profile.join(SESSION_FILE))
-            .or_else(|| read_session(&profile.join(BACKUP_FILE)))
-            .map(Self::from_session)
-            .unwrap_or_default()
+        if let Some(session) = read_session(&profile.join(SESSION_FILE)) {
+            let mut model = Self::from_session(session);
+            if model.prefs.history_enabled {
+                // The separate history file confirms current consent. This also
+                // prevents crashes mid-disable from reviving an old setting.
+                if let Some(entries) = load_history(profile) {
+                    model.history = entries.into();
+                } else {
+                    model.prefs.history_enabled = false;
+                }
+            }
+            model
+        } else {
+            let mut model = read_session(&profile.join(BACKUP_FILE))
+                .map(Self::from_session)
+                .unwrap_or_default();
+            model.prefs.history_enabled = false;
+            // Never reactivate an old network opt-in recovered from backup.
+            model.prefs.check_updates_on_start = false;
+            model
+        }
     }
 
     fn from_session(session: Session) -> Self {
@@ -190,6 +217,9 @@ impl Model {
             ));
         }
         fs::create_dir_all(profile)?;
+        // Clear/disable must reach disk before the session checkbox is written.
+        // A failure is propagated; the UI cannot claim that privacy action saved.
+        save_history(profile, self.prefs.history_enabled, &self.history)?;
         let primary = profile.join(SESSION_FILE);
         if let Some((previous, raw)) = read_session_with_bytes(&primary) {
             // Sanitize old contents too rather than perpetuating accidental credentials.
@@ -263,7 +293,7 @@ fn read_session_with_bytes(path: &Path) -> Option<(Session, Vec<u8>)> {
 
 /// Temp file lives alongside destination to keep rename on the same filesystem.
 /// If any step fails the old destination is not deliberately removed first.
-fn atomic_write(profile: &Path, name: &str, contents: &[u8]) -> io::Result<()> {
+pub(super) fn atomic_write(profile: &Path, name: &str, contents: &[u8]) -> io::Result<()> {
     let mut opened = None;
     for _ in 0..128 {
         let serial = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);

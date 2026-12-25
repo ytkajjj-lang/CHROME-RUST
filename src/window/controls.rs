@@ -142,8 +142,8 @@ impl Window {
         if get_text(ex) != ex_label {
             set_text(ex, ex_label);
         }
-        s.set_button_visual(ad, if enabled { "AD" } else { "AD×" });
-        s.set_button_visual(ex, if excepted { "EX✓" } else { "EX" });
+        s.set_button_visual(ad, "AD");
+        s.set_button_visual(ex, "EX");
         if s.hover.get() == ad || s.hover.get() == ex {
             s.render_status();
         }

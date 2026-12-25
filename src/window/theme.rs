@@ -1,13 +1,6 @@
 //! DPI-aware GDI font ownership, color palette and transient control hints.
 use super::*;
 
-pub(super) const BACKGROUND: u32 = 0x00221f1d;
-pub(super) const CONTROL: u32 = 0x00312d29;
-pub(super) const ACTIVE: u32 = 0x00514339;
-pub(super) const TEXT: u32 = 0x00f6f3ef;
-pub(super) const MUTED: u32 = 0x00898581;
-pub(super) const ACCENT: u32 = 0x00b1a476;
-
 impl State {
     pub(super) fn font(&self) -> Handle {
         let h = self.font.get();
@@ -50,10 +43,47 @@ impl State {
             }
         }
     }
+    fn refresh_brand_icons(&self) {
+        let hwnd = self.hwnd.get();
+        if hwnd.is_null() {
+            return;
+        }
+        for (kind, dip, slot) in [(0usize, 16, &self.icon_small), (1, 32, &self.icon_large)] {
+            let px = self.scale(dip).clamp(16, 96);
+            let mut bytes = brand::icon_resource(px as u32);
+            let icon = unsafe {
+                CreateIconFromResourceEx(
+                    bytes.as_mut_ptr(),
+                    bytes.len() as u32,
+                    1,
+                    0x00030000,
+                    px,
+                    px,
+                    0,
+                )
+            };
+            if icon.is_null() {
+                continue;
+            }
+            // No LR_SHARED flag: the replacement is owned. Windows no longer
+            // paints the old icon after WM_SETICON returns on this UI thread.
+            let old = slot.replace(icon);
+            unsafe {
+                SendMessageW(hwnd, WM_SETICON, kind, icon as isize);
+                if !old.is_null() {
+                    DestroyIcon(old);
+                }
+            }
+        }
+    }
     pub(super) fn update_dpi(&self, dpi: u32) {
         let dpi = if dpi == 0 { 96 } else { dpi };
-        if self.dpi.replace(dpi) != dpi || self.font.get().is_null() {
+        let changed = self.dpi.replace(dpi) != dpi;
+        if changed || self.font.get().is_null() {
             self.refresh_font();
+        }
+        if changed || self.icon_small.get().is_null() || self.icon_large.get().is_null() {
+            self.refresh_brand_icons();
         }
     }
     pub(super) fn render_status(&self) {
@@ -64,8 +94,22 @@ impl State {
             Some("Введите адрес сайта или запрос · Ctrl+L".to_owned())
         } else {
             let known = self.controls.borrow().values().any(|c| c.hwnd == hovered);
-            if known && hovered != self.h(ID_STATUS) && hovered != self.h(ID_PANEL_HEADER) {
-                Some(get_text(hovered))
+            if known
+                && hovered != self.h(ID_STATUS)
+                && hovered != self.h(ID_PANEL_HEADER)
+                && hovered != self.h(ID_HISTORY_INFO)
+            {
+                let audible = self
+                    .tabs
+                    .borrow()
+                    .iter()
+                    .any(|t| t.hwnd == hovered && t.audible);
+                let caption = get_text(hovered);
+                Some(if audible {
+                    format!("Звук · {caption}")
+                } else {
+                    caption
+                })
             } else {
                 None
             }
@@ -79,7 +123,10 @@ impl State {
         }
     }
     pub(super) fn hover_control(&self, hwnd: Handle) {
-        if hwnd == self.h(ID_STATUS) || hwnd == self.h(ID_PANEL_HEADER) {
+        if hwnd == self.h(ID_STATUS)
+            || hwnd == self.h(ID_PANEL_HEADER)
+            || hwnd == self.h(ID_HISTORY_INFO)
+        {
             return;
         }
         if self.hover.get() == hwnd {
@@ -92,13 +139,22 @@ impl State {
             hover_time: 0,
         };
         if unsafe { TrackMouseEvent(&mut track) } != 0 {
-            self.hover.set(hwnd);
+            let previous = self.hover.replace(hwnd);
+            unsafe {
+                if !previous.is_null() {
+                    InvalidateRect(previous, ptr::null(), 0);
+                }
+                InvalidateRect(hwnd, ptr::null(), 0);
+            }
             self.render_status();
         }
     }
     pub(super) fn clear_hover(&self, hwnd: Handle) {
         if self.hover.get() == hwnd {
             self.hover.set(NULL);
+            unsafe {
+                InvalidateRect(hwnd, ptr::null(), 0);
+            }
             self.render_status();
         }
     }

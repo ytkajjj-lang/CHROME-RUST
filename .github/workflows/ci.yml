@@ -2,6 +2,7 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore: ['.github/workflows/publish-beta*.yml']
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -37,6 +38,7 @@ jobs:
       - run: cargo test --locked --lib
       - run: cargo clippy --locked --target x86_64-pc-windows-msvc --features cef/dox --all-targets -- -D warnings
       - run: python -B -m unittest discover -s qa -p 'test_*fixture.py' -v
+      - run: python -B -m unittest discover -s tools -p 'test_cef_architecture.py' -v
       - run: rustc --edition 2024 --test qa/window-layout-tests.rs -o target/layout-tests && target/layout-tests
 
   build:
@@ -108,7 +110,7 @@ jobs:
           }
           $env:TEMP = $evidence
           $env:TMP = $evidence
-          foreach ($script in @('qa/smoke-windows.ps1','qa/extended-controls.ps1','qa/download-controls.ps1','qa/session-restart.ps1','qa/media-controls.ps1','qa/InvokeMediaPlay.ps1')) {
+          foreach ($script in @('qa/smoke-windows.ps1','qa/extended-controls.ps1','qa/download-controls.ps1','qa/session-restart.ps1','qa/media-controls.ps1','qa/InvokeMediaPlay.ps1','qa/CaptureOwnedWindow.ps1','qa/history-controls.ps1','qa/settings-controls.ps1','qa/video-probe.ps1')) {
             $tokens = $null
             $errors = $null
             $null = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD $script), [ref]$tokens, [ref]$errors)
@@ -116,8 +118,56 @@ jobs:
           }
           .\qa\smoke-windows.ps1 -Exe "$unpacked/chrome-rust.exe" -StartupSeconds 120 -Extended -Downloads -SessionRestart
           .\qa\smoke-windows.ps1 -Exe "$unpacked/chrome-rust.exe" -StartupSeconds 120 -Media
+          .\qa\smoke-windows.ps1 -Exe "$unpacked/chrome-rust.exe" -StartupSeconds 120 -History
+          .\qa\smoke-windows.ps1 -Exe "$unpacked/chrome-rust.exe" -StartupSeconds 120 -Settings
           $hash = (Get-FileHash -LiteralPath "dist/$env:ARTIFACT.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
           [IO.File]::WriteAllText((Join-Path $PWD 'dist/SHA256SUMS.txt'), "$hash  $env:ARTIFACT.zip`n", [Text.Encoding]::ASCII)
+      - name: Optional installed-FFmpeg local VP9 two-video native probe
+        shell: pwsh
+        run: |
+          $unpacked = Join-Path $env:RUNNER_TEMP 'cef-smoke-bundle'
+          # Probe emits explicit SKIP if preinstalled FFmpeg/libvpx-vp9 is absent;
+          # a real renderer/timeline failure is not converted into a pass.
+          .\qa\video-probe.ps1 -Exe "$unpacked/chrome-rust.exe"
+      - name: Compare exact previous beta.3 on same hosted x64 runner (diagnostic, not release gate)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          # Same isolated local fixtures and runner, exact public beta.3 ZIP.
+          # This single sequential A/B is not a hardware or internet benchmark.
+          $originalTemp = $env:RUNNER_TEMP
+          $baseline = Join-Path $originalTemp 'cef-beta3-baseline'
+          New-Item -ItemType Directory -Path $baseline | Out-Null
+          $zip = Join-Path $baseline 'beta3.zip'
+          $expected = '7c73c52451eb00d3b46d2463043ae8239a23037f1076c4075e9ccbea9cf60bb8'
+          $url = 'https://github.com/ytkajjj-lang/CHROME-RUST/releases/download/v0.1.0-beta.3/Chrome-Rust-CEF-0.1.0-beta.3-windows-x64.zip'
+          $report = [ordered]@{ status='FAIL'; tag='v0.1.0-beta.3'; commit='8febfbbcb95cdb6e829c2ce059901cb9a582a82b'; expected_zip_sha256=$expected; limitation='Same fixture/runner, one sequential pass; not actual GTX1050Ti/YouTube benchmark.' }
+          try {
+            Invoke-WebRequest -Uri $url -OutFile $zip -TimeoutSec 300
+            if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected) { throw 'Baseline public ZIP checksum mismatch' }
+            $bundle = Join-Path $baseline 'bundle'
+            Expand-Archive -LiteralPath $zip -DestinationPath $bundle
+            $ev = Join-Path $baseline 'evidence'
+            New-Item -ItemType Directory -Path $ev | Out-Null
+            $env:RUNNER_TEMP = $ev
+            $env:TEMP = $ev
+            $env:TMP = $ev
+            .\qa\smoke-windows.ps1 -Exe "$bundle/chrome-rust.exe" -StartupSeconds 120 -Media
+            .\qa\video-probe.ps1 -Exe "$bundle/chrome-rust.exe"
+            $mediaFiles=@(Get-ChildItem -LiteralPath $ev -Recurse -File -Filter 'media-controls.json')
+            $videoFiles=@(Get-ChildItem -LiteralPath $ev -Recurse -File -Filter 'video-probe.json')
+            if ($mediaFiles.Count -ne 1 -or $videoFiles.Count -ne 1) { throw 'Baseline proof files absent or ambiguous' }
+            $report.media_status=(Get-Content -LiteralPath $mediaFiles[0].FullName -Raw | ConvertFrom-Json).status
+            $report.video_status=(Get-Content -LiteralPath $videoFiles[0].FullName -Raw | ConvertFrom-Json).result
+            if ($report.media_status -ne 'PASS' -or $report.video_status -notin @('PASS','SKIP')) { throw 'Baseline proof unsuccessful' }
+            $report.status=if ($report.video_status -eq 'PASS') {'PASS_MEDIA_AND_VIDEO'} else {'PASS_MEDIA_ONLY_VIDEO_SKIPPED'}
+          } catch {
+            $report.reason=$_.Exception.Message
+            throw
+          } finally {
+            $env:RUNNER_TEMP=$originalTemp
+            $report | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $baseline 'baseline.json') -Encoding utf8
+          }
       - name: Загрузить проверенный bundle
         id: bundle
         uses: actions/upload-artifact@v4
@@ -140,10 +190,21 @@ jobs:
             ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/download-controls.json
             ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/session-restart.json
             ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/media-controls.json
+            ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/history-controls.json
+            ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/settings-controls.json
+            ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/native-window-one.png
+            ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/native-window-media.png
+            ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/native-window-settings.png
+            ${{ runner.temp }}/ChromeRust-QA-Video-*/manifest.json
+            ${{ runner.temp }}/ChromeRust-QA-Video-*/requests.jsonl
+            ${{ runner.temp }}/ChromeRust-QA-Video-*/video-probe.json
+            ${{ runner.temp }}/cef-beta3-baseline/baseline.json
+            ${{ runner.temp }}/cef-beta3-baseline/evidence/ChromeRust-QA-*/media-controls.json
+            ${{ runner.temp }}/cef-beta3-baseline/evidence/ChromeRust-QA-Video-*/video-probe.json
           if-no-files-found: ignore
 
   installer_compile:
-    name: Build candidate Setup from tested beta.3 native ZIP
+    name: Build candidate Setup from tested beta.4 native ZIP
     needs: build
     runs-on: windows-2022
     timeout-minutes: 15
@@ -164,7 +225,7 @@ jobs:
           ARTIFACT: ${{ needs.build.outputs.artifact_name }}
           VERSION: ${{ needs.build.outputs.version }}
         run: |
-          if ($env:VERSION -ne '0.1.0-beta.3' -or $env:ARTIFACT -ne "Chrome-Rust-CEF-$env:VERSION-windows-x64") { throw 'Unexpected artifact version' }
+          if ($env:VERSION -ne '0.1.0-beta.4' -or $env:ARTIFACT -ne "Chrome-Rust-CEF-$env:VERSION-windows-x64") { throw 'Unexpected artifact version' }
           $line = (Get-Content -LiteralPath portable-input/SHA256SUMS.txt -Raw).Trim()
           if ($line -notmatch ('^([a-f0-9]{64})  ' + [regex]::Escape("$env:ARTIFACT.zip") + '$')) { throw 'ZIP checksum sidecar invalid' }
           $hash = $Matches[1]
@@ -173,15 +234,15 @@ jobs:
         id: candidate
         uses: actions/upload-artifact@v4
         with:
-          name: beta3-setup-ci-candidate-not-for-release-${{ github.run_attempt }}
+          name: beta4-setup-ci-candidate-not-for-release-${{ github.run_attempt }}
           path: |
-            dist/setup/Chrome-Rust-CEF-0.1.0-beta.3-Setup-x64.exe
+            dist/setup/Chrome-Rust-CEF-0.1.0-beta.4-Setup-x64.exe
             dist/setup/SHA256-Setup.txt
           if-no-files-found: error
           compression-level: 0
 
   installer:
-    name: Verify genuine interactive beta.3 Setup EXE
+    name: Verify genuine interactive beta.4 Setup EXE
     needs: installer_compile
     runs-on: windows-latest
     timeout-minutes: 15
@@ -202,18 +263,18 @@ jobs:
       - name: Verify candidate hash, install using real wizard, launch and uninstall
         shell: pwsh
         run: |
-          $name='Chrome-Rust-CEF-0.1.0-beta.3-Setup-x64.exe'
+          $name='Chrome-Rust-CEF-0.1.0-beta.4-Setup-x64.exe'
           $exe=Join-Path $PWD "dist/setup/$name"
           $line=(Get-Content -LiteralPath 'dist/setup/SHA256-Setup.txt' -Raw).Trim()
           if ($line -notmatch ('^([a-f0-9]{64})  ' + [regex]::Escape($name) + '$') -or (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $Matches[1]) { throw 'Candidate checksum mismatch' }
-          .\installer\QA-SETUP.ps1 -Installer $exe -SmokeScript .\qa\smoke-windows.ps1 -AppName Chrome-Rust -Version '0.1.0-beta.3' -ShortcutRelativePath 'Chrome-Rust beta.3.lnk' -TimeoutSeconds 180
+          .\installer\QA-SETUP.ps1 -Installer $exe -SmokeScript .\qa\smoke-windows.ps1 -AppName Chrome-Rust -Version '0.1.0-beta.4' -ShortcutRelativePath 'Chrome-Rust beta.4.lnk' -TimeoutSeconds 180
       - name: Upload tested interactive Setup EXE
         id: setup_artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Chrome-Rust-CEF-beta3-Setup-x64-${{ github.run_attempt }}
+          name: Chrome-Rust-CEF-beta4-Setup-x64-${{ github.run_attempt }}
           path: |
-            dist/setup/Chrome-Rust-CEF-0.1.0-beta.3-Setup-x64.exe
+            dist/setup/Chrome-Rust-CEF-0.1.0-beta.4-Setup-x64.exe
             dist/setup/SHA256-Setup.txt
           if-no-files-found: error
           compression-level: 0
@@ -230,122 +291,3 @@ jobs:
             ${{ runner.temp }}/ChromeRust-InstallerQA-*/browser-evidence/ChromeRust-QA-*/requests.jsonl
             ${{ runner.temp }}/ChromeRust-InstallerQA-*/browser-evidence/ChromeRust-QA-*/extended-controls.json
           if-no-files-found: ignore
-
-  release:
-    name: Beta.3 prerelease after native and installer validation
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish-cef-beta.3]') && needs.build.outputs.version == '0.1.0-beta.3'
-    needs: [quality, build, installer]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          artifact-ids: ${{ needs.build.outputs.artifact_id }}
-          merge-multiple: true
-          path: deliver
-      - uses: actions/download-artifact@v4
-        with:
-          artifact-ids: ${{ needs.installer.outputs.artifact_id }}
-          merge-multiple: true
-          path: setup
-      - name: Verify the exact packaged bytes
-        shell: bash
-        env:
-          ARTIFACT: ${{ needs.build.outputs.artifact_name }}
-        run: |
-          set -euo pipefail
-          [[ "$ARTIFACT" == "Chrome-Rust-CEF-0.1.0-beta.3-windows-x64" ]]
-          exe=Chrome-Rust-CEF-0.1.0-beta.3-Setup-x64.exe
-          (
-            cd deliver
-            [[ -f "$ARTIFACT.zip" && -f SHA256SUMS.txt ]]
-            [[ "$(wc -l < SHA256SUMS.txt)" == 1 ]]
-            [[ "$(cut -c 67- SHA256SUMS.txt)" == "$ARTIFACT.zip" ]]
-            sha256sum --check SHA256SUMS.txt
-          )
-          (
-            cd setup
-            [[ -f "$exe" && -f SHA256-Setup.txt ]]
-            [[ "$(wc -l < SHA256-Setup.txt)" == 1 ]]
-            [[ "$(cut -c 67- SHA256-Setup.txt)" == "$exe" ]]
-            sha256sum --check SHA256-Setup.txt
-          )
-      - name: Publish new prerelease without replacing an existing release or tag
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ARTIFACT: ${{ needs.build.outputs.artifact_name }}
-        run: |
-          set -euo pipefail
-          tag=v0.1.0-beta.3
-          [[ "$GITHUB_REPOSITORY" == "ytkajjj-lang/CHROME-RUST" ]]
-          [[ "$GITHUB_REF" == "refs/heads/main" ]]
-          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
-          [[ "$(git ls-remote origin refs/heads/main | cut -f 1)" == "$GITHUB_SHA" ]]
-          existing="$(git ls-remote --tags origin "refs/tags/$tag")"
-          if [[ -n "$existing" ]]; then echo "Tag $tag already exists; refusing to replace it."; exit 1; fi
-          cat > release-notes.md <<'NOTES'
-          **Chrome-Rust CEF — beta.3 (Windows x64)**
-          
-          **Скачайте EXE:** Chrome-Rust-CEF-0.1.0-beta.3-Setup-x64.exe.
-          Обычный интерактивный per-user мастер, CEF runtime встроен, без Edge/WebView2.
-          Не запускайте с правами администратора. Установщик не подписан; на чистой Windows могут потребоваться штатные MSVC Redistributable x64.
-          Portable ZIP остаётся альтернативой; распаковывайте его полностью. SHA256 каждого пакета рядом.
-          
-          Архитектура разделена на модули app/engine/session/window/downloads/navigation/lifecycle/resource.
-          Исправлены DPI и доступность, восстановление сессии, закладки и native callbacks загрузок.
-          CI выполнил native Windows CEF build, HWND/JS, реальные вкладки, download SHA256,
-          запросы паузы/возобновления/отмены, restart изолированной сессии, а также
-          локальную проверку timeline при настоящей активации, сворачивании и параллельной загрузке.
-          Отдельно проверены интерактивная установка, установленный браузер и удаление с сохранением тестовых данных.
-          
-          Не заявляются тесты YouTube, физического звукового выхода, FPS/RAM на ПК пользователя,
-          защищённых кодеков или DRM, полной ручной визуальной приёмки. Это beta, не стабильная версия.
-          NOTES
-          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$tag" -f "sha=$GITHUB_SHA" >/dev/null
-          gh release create "$tag" --verify-tag --prerelease --latest=false \
-            --title "Chrome-Rust $tag (CEF beta)" --notes-file release-notes.md \
-            setup/Chrome-Rust-CEF-0.1.0-beta.3-Setup-x64.exe setup/SHA256-Setup.txt \
-            "deliver/$ARTIFACT.zip" deliver/SHA256SUMS.txt
-
-  cleanup_generated_review:
-    name: Keep one main branch (only our reachable temporary refs)
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[cleanup-generated-review]')
-    needs: quality
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Delete only exact merged worker refs, with a compare-and-delete lease
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          [[ "$GITHUB_REPOSITORY" == 'ytkajjj-lang/CHROME-RUST' ]]
-          [[ "$GITHUB_REF" == 'refs/heads/main' ]]
-          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
-          [[ "$(git ls-remote origin refs/heads/main | cut -f1)" == "$GITHUB_SHA" ]]
-          gh auth setup-git
-          while read -r branch expected; do
-            ref="refs/heads/$branch"
-            actual="$(git ls-remote --heads origin "$ref" | cut -f1)"
-            if [[ -z "$actual" ]]; then echo "$ref already absent"; continue; fi
-            if [[ "$actual" != "$expected" ]]; then echo "$ref changed; refusing deletion"; exit 1; fi
-            git merge-base --is-ancestor "$expected" "$GITHUB_SHA"
-            # The exact lease prevents deleting any concurrent unique work.
-            # Only these two named refs are removed; main and tags are never touched.
-            git push --force-with-lease="$ref:$expected" origin ":$ref"
-            [[ -z "$(git ls-remote --heads origin "$ref")" ]]
-          done <<'REFS'
-          review/cef-beta2 6a915335556e1dd1bd9eaf9c8c2beec7920dd41f
-          review/installer-beta2 42dd25ce75a87920ad34a5555a4c0ca5bf29a8d2
-          REFS

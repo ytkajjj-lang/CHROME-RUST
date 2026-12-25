@@ -9,6 +9,8 @@ pub(super) const NULL: Handle = ptr::null_mut();
 pub(super) const WM_CREATE: u32 = 1;
 pub(super) const WM_DESTROY: u32 = 2;
 pub(super) const WM_SIZE: u32 = 5;
+pub(super) const WM_SETFOCUS: u32 = 7;
+pub(super) const WM_KILLFOCUS: u32 = 8;
 pub(super) const WM_MOUSEMOVE: u32 = 0x200;
 pub(super) const WM_MOUSELEAVE: u32 = 0x2a3;
 pub(super) const WM_CLOSE: u32 = 0x10;
@@ -16,6 +18,7 @@ pub(super) const WM_ERASEBKGND: u32 = 0x14;
 pub(super) const WM_GETMINMAXINFO: u32 = 0x24;
 pub(super) const WM_DRAWITEM: u32 = 0x2b;
 pub(super) const WM_SETFONT: u32 = 0x30;
+pub(super) const WM_SETICON: u32 = 0x80;
 pub(super) const WM_NCCREATE: u32 = 0x81;
 pub(super) const WM_NCDESTROY: u32 = 0x82;
 pub(super) const WM_KEYDOWN: u32 = 0x100;
@@ -24,6 +27,7 @@ pub(super) const WM_CHAR: u32 = 0x102;
 pub(super) const WM_SYSKEYDOWN: u32 = 0x104;
 pub(super) const WM_MOUSEWHEEL: u32 = 0x20a;
 pub(super) const WM_COMMAND: u32 = 0x111;
+pub(super) const WM_SYSCOMMAND: u32 = 0x112;
 pub(super) const WM_CTLCOLOREDIT: u32 = 0x133;
 pub(super) const WM_CTLCOLORSTATIC: u32 = 0x138;
 pub(super) const WM_DPICHANGED: u32 = 0x02e0;
@@ -39,7 +43,6 @@ pub(super) const WS_TABSTOP: u32 = 0x00010000;
 pub(super) const WS_OVERLAPPEDWINDOW: u32 = 0x00cf0000;
 pub(super) const WS_CLIPCHILDREN: u32 = 0x02000000;
 pub(super) const WS_CLIPSIBLINGS: u32 = 0x04000000;
-pub(super) const WS_BORDER: u32 = 0x00800000;
 pub(super) const WS_POPUP: u32 = 0x80000000;
 pub(super) const BS_OWNERDRAW: u32 = 0x0b;
 pub(super) const ES_AUTOHSCROLL: u32 = 0x80;
@@ -162,9 +165,19 @@ unsafe extern "system" {
         w: usize,
         l: isize,
     ) -> isize;
+    #[cfg_attr(target_pointer_width = "32", link_name = "SetWindowLongW")]
     pub(super) fn SetWindowLongPtrW(hwnd: Handle, index: i32, val: isize) -> isize;
+    #[cfg_attr(target_pointer_width = "32", link_name = "GetWindowLongW")]
     pub(super) fn GetWindowLongPtrW(hwnd: Handle, index: i32) -> isize;
     pub(super) fn GetParent(hwnd: Handle) -> Handle;
+    pub(super) fn GetSystemMenu(hwnd: Handle, revert: i32) -> Handle;
+    pub(super) fn InsertMenuW(
+        menu: Handle,
+        position: u32,
+        flags: u32,
+        id: usize,
+        label: *const u16,
+    ) -> i32;
     pub(super) fn TrackMouseEvent(event: *mut TrackMouse) -> i32;
     pub(super) fn ScreenToClient(hwnd: Handle, point: *mut Point) -> i32;
     pub(super) fn IsWindow(hwnd: Handle) -> i32;
@@ -184,8 +197,17 @@ unsafe extern "system" {
     pub(super) fn GetFocus() -> Handle;
     pub(super) fn GetKeyState(key: i32) -> i16;
     pub(super) fn LoadCursorW(inst: Handle, cursor: *const u16) -> Handle;
+    pub(super) fn CreateIconFromResourceEx(
+        bits: *mut u8,
+        size: u32,
+        icon: i32,
+        version: u32,
+        width: i32,
+        height: i32,
+        flags: u32,
+    ) -> Handle;
+    pub(super) fn DestroyIcon(icon: Handle) -> i32;
     pub(super) fn FillRect(dc: Handle, rect: *const RECT, brush: Handle) -> i32;
-    pub(super) fn DrawFocusRect(dc: Handle, rect: *const RECT) -> i32;
     pub(super) fn DrawTextW(
         dc: Handle,
         text: *mut u16,
@@ -246,6 +268,13 @@ unsafe extern "system" {
     pub(super) fn SetTextColor(dc: Handle, color: u32) -> u32;
     pub(super) fn SetBkColor(dc: Handle, color: u32) -> u32;
     pub(super) fn SetBkMode(dc: Handle, mode: i32) -> i32;
+    pub(super) fn SaveDC(dc: Handle) -> i32;
+    pub(super) fn RestoreDC(dc: Handle, saved: i32) -> i32;
+    pub(super) fn SetDCBrushColor(dc: Handle, color: u32) -> u32;
+    pub(super) fn SetDCPenColor(dc: Handle, color: u32) -> u32;
+    pub(super) fn RoundRect(dc: Handle, l: i32, t: i32, r: i32, b: i32, ew: i32, eh: i32) -> i32;
+    pub(super) fn CreatePen(style: i32, width: i32, color: u32) -> Handle;
+    pub(super) fn Polyline(dc: Handle, points: *const Point, count: i32) -> i32;
 }
 
 pub(super) fn wide(s: &str) -> Vec<u16> {

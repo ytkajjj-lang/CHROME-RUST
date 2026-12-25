@@ -13,19 +13,24 @@ use windows::{
     core::{Error, Result},
 };
 
+mod brand;
 mod chrome;
 mod controls;
 mod ffi;
+mod history;
 mod keyboard;
 mod layout;
 mod messages;
+mod paint;
 mod panels;
+mod settings;
 mod tabs;
 mod theme;
+mod visual;
 
 use ffi::*;
 use messages::{child_proc, container_proc, window_proc};
-use theme::*;
+use visual::{BACKGROUND, CONTROL, TEXT};
 
 const ID_EDIT: usize = 10;
 const ID_STATUS: usize = 11;
@@ -47,6 +52,23 @@ const ID_TAB_PREV: usize = 26;
 const ID_TAB_NEXT: usize = 27;
 const ID_PANEL_UP: usize = 28;
 const ID_PANEL_DOWN: usize = 29;
+const ID_HISTORY: usize = 30;
+const ID_HISTORY_RECORD: usize = 31;
+const ID_HISTORY_CLEAR: usize = 32;
+const ID_HISTORY_INFO: usize = 33;
+const GPU_MENU_COMMAND: usize = 0x1f00;
+const SETTINGS_MENU_COMMAND: usize = 0x1f10;
+const ID_SETTINGS_CHECK: usize = 34;
+const ID_SETTINGS_AUTO: usize = 35;
+const ID_SETTINGS_RELEASE: usize = 36;
+const ID_SETTINGS_GPU: usize = 37;
+const ID_SETTINGS_STATUS: usize = 38;
+const ID_SETTINGS_BALANCED: usize = 39;
+const ID_SETTINGS_UPDATES: usize = 40;
+const ID_SETTINGS_GEAR: usize = 41;
+const ID_SETTINGS_GAMING: usize = 44;
+const ID_SETTINGS_LOW_MEMORY: usize = 42;
+const ID_SETTINGS_RESOURCES: usize = 43;
 const FIRST_DYNAMIC: usize = 100;
 const TAB_CONTAINER_CLASS: &str = "ChromeRustTabContainer";
 struct Control {
@@ -58,12 +80,14 @@ struct Control {
 struct TabControl {
     id: u64,
     title: String,
+    audible: bool,
     hwnd: Handle,
     close: Handle,
 }
 struct PanelRow {
     key: (u64, u8),
     controls: Vec<Handle>,
+    history_url: Option<String>,
 }
 struct State {
     hwnd: Cell<Handle>,
@@ -83,11 +107,12 @@ struct State {
     setting_address: Cell<bool>,
     dpi: Cell<u32>,
     font: Cell<Handle>,
+    icon_small: Cell<Handle>,
+    icon_large: Cell<Handle>,
     hover: Cell<Handle>,
     status_base: RefCell<String>,
     bg: Handle,
     button_bg: Handle,
-    active_bg: Handle,
 }
 impl State {
     fn emit(&self, command: Command) {
@@ -162,11 +187,12 @@ impl Window {
                 setting_address: Cell::new(false),
                 dpi: Cell::new(96),
                 font: Cell::new(NULL),
+                icon_small: Cell::new(NULL),
+                icon_large: Cell::new(NULL),
                 hover: Cell::new(NULL),
                 status_base: RefCell::new("Готово".into()),
                 bg: CreateSolidBrush(BACKGROUND),
                 button_bg: CreateSolidBrush(CONTROL),
-                active_bg: CreateSolidBrush(ACTIVE),
             });
             let window = CreateWindowExW(
                 0,
@@ -222,6 +248,23 @@ impl Window {
                 );
             }
             result.state.init()?;
+            let menu = GetSystemMenu(window, 0);
+            if !menu.is_null() {
+                InsertMenuW(
+                    menu,
+                    0xf060,
+                    0,
+                    GPU_MENU_COMMAND,
+                    wide("Графика и видео…\tCtrl+Shift+G").as_ptr(),
+                );
+                InsertMenuW(
+                    menu,
+                    0xf060,
+                    0,
+                    SETTINGS_MENU_COMMAND,
+                    wide("Настройки…\tCtrl+,").as_ptr(),
+                );
+            }
             SetTimer(window, 1, 500, NULL);
             Ok(result)
         }
@@ -320,12 +363,12 @@ impl Drop for Window {
     fn drop(&mut self) {
         self.destroy();
         unsafe {
-            for h in [
-                self.state.bg,
-                self.state.button_bg,
-                self.state.active_bg,
-                self.state.font.get(),
-            ] {
+            for h in [self.state.icon_small.get(), self.state.icon_large.get()] {
+                if !h.is_null() {
+                    DestroyIcon(h);
+                }
+            }
+            for h in [self.state.bg, self.state.button_bg, self.state.font.get()] {
                 if !h.is_null() {
                     DeleteObject(h);
                 }

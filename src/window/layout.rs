@@ -32,7 +32,9 @@ pub(super) fn scale(dpi: u32, dip: i32) -> i32 {
 pub(super) struct ChromeLayout {
     pub nav: [BoxPx; 3],
     pub address: BoxPx,
-    pub tools: [BoxPx; 8],
+    pub tools: [BoxPx; 10],
+    pub address_shell: BoxPx,
+    pub toolbar: BoxPx,
     pub viewport: BoxPx,
     pub status: BoxPx,
 }
@@ -49,7 +51,9 @@ pub(super) fn chrome_layout(
     let mut result = ChromeLayout {
         nav: [BoxPx::default(); 3],
         address: BoxPx::default(),
-        tools: [BoxPx::default(); 8],
+        tools: [BoxPx::default(); 10],
+        address_shell: BoxPx::default(),
+        toolbar: BoxPx::default(),
         viewport: BoxPx {
             x: 0,
             y: 0,
@@ -61,51 +65,67 @@ pub(super) fn chrome_layout(
     if full {
         return result;
     }
-    let margin = s(6).min(width / 2);
+    let margin = s(8).min(width / 2);
     let inner = (width - 2 * margin).max(0);
-    let gap = s(3).min(inner / 12);
-    let nominal = s(31).max(1);
-    // Reserve a real address field before trying to fit tools on one row.
-    let narrow = inner < 11 * nominal + 12 * gap + s(156);
+    let gap = s(2).min(inner / 16);
+    let group_gap = s(7).min(inner / 12);
+    let nominal = s(32).max(1);
+    // Ten compact tools are arranged as library/history, protection, and window groups.
+    let tool_gaps = 7 * gap + 2 * group_gap;
+    let narrow = inner < 13 * nominal + 3 * gap + 2 * group_gap + tool_gaps + s(174);
     let nav_budget = if narrow {
-        (inner - s(90).min(inner / 2) - 3 * gap).max(0)
+        (inner - s(90).min(inner / 2) - 3 * gap - group_gap).max(0)
     } else {
         3 * nominal
     };
     let nav_w = nominal.min(nav_budget / 3);
-    let y = s(39);
-    let bh = s(30);
+    let y = s(40);
+    let bh = s(32);
     let mut x = margin;
     for r in &mut result.nav {
         *r = BoxPx::clipped(x, y, nav_w, bh, width, height);
         x += nav_w + gap;
     }
+    x += (group_gap - gap).max(0);
     let tool_w = if narrow {
-        nominal.min((inner - 7 * gap).max(0) / 8)
+        nominal.min((inner - tool_gaps).max(0) / 10)
     } else {
         nominal
     };
-    let tool_total = 8 * tool_w + 7 * gap;
+    let tool_total = 10 * tool_w + tool_gaps;
     let tool_left = (width - margin - tool_total).max(margin);
     let address_end = if narrow {
         width - margin
     } else {
-        (tool_left - gap).max(x)
+        (tool_left - group_gap).max(x)
     };
-    result.address = BoxPx::clipped(x, y + s(2), (address_end - x).max(0), s(26), width, height);
-    let tools_y = if narrow { s(73) } else { y };
+    let shell = BoxPx::clipped(x, y, (address_end - x).max(0), bh, width, height);
+    result.address_shell = shell;
+    let inset = s(9).min(shell.w / 4);
+    let vertical = s(4).min(shell.h / 4);
+    result.address = BoxPx::clipped(
+        shell.x + inset,
+        shell.y + vertical,
+        (shell.w - 2 * inset).max(0),
+        (shell.h - 2 * vertical).max(0),
+        width,
+        height,
+    );
+    let tools_y = if narrow { s(76) } else { y };
+    let mut tx = tool_left;
     for (i, r) in result.tools.iter_mut().enumerate() {
-        *r = BoxPx::clipped(
-            tool_left + i as i32 * (tool_w + gap),
-            tools_y,
-            tool_w,
-            bh,
-            width,
-            height,
-        );
+        *r = BoxPx::clipped(tx, tools_y, tool_w, bh, width, height);
+        tx += tool_w + if i == 3 || i == 6 { group_gap } else { gap };
     }
-    let top = (if narrow { s(109) } else { s(75) }).min(height);
-    let bottom = (height - s(25)).max(top);
+    let top = (if narrow { s(114) } else { s(78) }).min(height);
+    let toolbar_top = s(37).min(top);
+    result.toolbar = BoxPx {
+        x: 0,
+        y: toolbar_top,
+        w: width,
+        h: top - toolbar_top,
+    };
+    let bottom = (height - s(23)).max(top);
     let panel_width = if panel {
         s(350).min(width.saturating_mul(55) / 100)
     } else {
@@ -119,7 +139,7 @@ pub(super) fn chrome_layout(
     };
     result.status = BoxPx::clipped(
         margin,
-        (height - s(21)).max(top),
+        (height - s(20)).max(top),
         (width - 2 * margin).max(0),
         s(18),
         width,
@@ -148,12 +168,12 @@ impl TabLayout {
         }
         let s = |n| scale(self.dpi, n);
         let x = self.left + (index - self.start) as i32 * self.tab_w;
-        let close = s(22).min(self.tab_w / 3);
-        let gap = s(2).min(self.tab_w / 5);
+        let close = s(24).min(self.tab_w / 3);
+        let gap = s(4).min(self.tab_w / 5);
         let title = (self.tab_w - close - gap).max(0);
         Some((
-            BoxPx::clipped(x, s(3), title, s(31), self.width, self.height),
-            BoxPx::clipped(x + title, s(3), close, s(31), self.width, self.height),
+            BoxPx::clipped(x, s(5), title, s(32), self.width, self.height),
+            BoxPx::clipped(x + title, s(5), close, s(32), self.width, self.height),
         ))
     }
 }
@@ -166,12 +186,12 @@ pub(super) fn tab_layout(
 ) -> TabLayout {
     let (width, height) = (width.max(0), height.max(0));
     let s = |n| scale(dpi, n);
-    let margin = s(6).min(width / 2);
+    let margin = s(8).min(width / 2);
     let inner = (width - 2 * margin).max(0);
-    let plus = s(29).min(inner);
+    let plus = s(31).min(inner);
     let gap = s(3).min(inner / 8);
     let normal = (inner - plus - gap).max(0);
-    let min_tab = s(92).max(1);
+    let min_tab = s(112).max(1);
     let overflow = count > ((normal / min_tab).max(1) as usize);
     let arrow = if overflow {
         s(25).min((inner - plus - 3 * gap).max(0) / 3)
@@ -196,18 +216,18 @@ pub(super) fn tab_layout(
     let tab_w = if shown == 0 {
         0
     } else {
-        (avail / shown as i32).min(s(230))
+        (avail / shown as i32).min(s(264))
     };
     let mut x = margin + tab_w * shown as i32;
     let mut previous = BoxPx::default();
     let mut next = BoxPx::default();
     if overflow {
-        previous = BoxPx::clipped(x, s(3), arrow, s(31), width, height);
+        previous = BoxPx::clipped(x, s(5), arrow, s(32), width, height);
         x += arrow + gap;
-        next = BoxPx::clipped(x, s(3), arrow, s(31), width, height);
+        next = BoxPx::clipped(x, s(5), arrow, s(32), width, height);
         x += arrow + gap;
     }
-    let new_tab = BoxPx::clipped(x, s(3), plus, s(31), width, height);
+    let new_tab = BoxPx::clipped(x, s(5), plus, s(32), width, height);
     TabLayout {
         start,
         count: shown,
@@ -220,6 +240,21 @@ pub(super) fn tab_layout(
         next,
         new_tab,
     }
+}
+
+/// Conservative height estimate for native wrapped Segoe UI text. Limit each
+/// panel row to a compact block so keyboard/wheel scrolling remains usable.
+pub(super) fn wrapped_text_dip(text: &str, width_px: i32, dpi: u32, max_dip: i32) -> i32 {
+    let per_line = (width_px.max(1) / scale(dpi, 8).max(1)).max(8) as usize;
+    let lines = text
+        .lines()
+        .map(|line| line.chars().count().max(1).div_ceil(per_line))
+        .sum::<usize>()
+        .clamp(1, 12);
+    (lines as i32 * 17 + 5).clamp(24, max_dip.max(24))
+}
+pub(super) fn panel_list_top(dpi: u32, history: bool) -> i32 {
+    scale(dpi, if history { 94 } else { 40 })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

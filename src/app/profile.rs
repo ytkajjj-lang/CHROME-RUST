@@ -66,18 +66,28 @@ pub(super) fn lock_profile(profile: &Path) -> AppResult<File> {
         .map_err(|e| format!("Профиль недоступен или уже открыт в другом экземпляре: {e}"))?)
 }
 
+struct WriteRequest {
+    model: Model,
+    reply: Option<SyncSender<Result<(), String>>>,
+}
+
 pub(super) struct Writer {
-    sender: Option<SyncSender<Model>>,
+    sender: Option<SyncSender<WriteRequest>>,
     pub(super) reports: Receiver<Result<(), String>>,
     join: Option<JoinHandle<()>>,
 }
 impl Writer {
     pub(super) fn new(profile: PathBuf) -> Self {
-        let (sender, receiver) = mpsc::sync_channel::<Model>(1);
+        let (sender, receiver) = mpsc::sync_channel::<WriteRequest>(1);
         let (tx, reports) = mpsc::channel();
         let join = thread::spawn(move || {
-            while let Ok(model) = receiver.recv() {
-                let _ = tx.send(model.save(&profile).map_err(|e| e.to_string()));
+            while let Ok(request) = receiver.recv() {
+                let result = request.model.save(&profile).map_err(|e| e.to_string());
+                if let Some(reply) = request.reply {
+                    let _ = reply.send(result);
+                } else {
+                    let _ = tx.send(result);
+                }
             }
         });
         Self {
@@ -87,16 +97,39 @@ impl Writer {
         }
     }
     pub(super) fn offer(&self, m: &Model) -> bool {
-        self.sender
-            .as_ref()
-            .is_some_and(|s| match s.try_send(m.clone()) {
+        self.sender.as_ref().is_some_and(|s| {
+            match s.try_send(WriteRequest {
+                model: m.clone(),
+                reply: None,
+            }) {
                 Ok(()) => true,
                 Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => false,
-            })
+            }
+        })
     }
+    /// Privacy commands must be ordered after any previously queued snapshot.
+    /// Acknowledge only after the actual durable profile write completed. This is
+    /// used only for explicit history enable/clear/disable, not the normal tick.
+    pub(super) fn commit(&self, model: &Model) -> Result<(), String> {
+        let sender = self.sender.as_ref().ok_or("Хранилище закрыто")?;
+        let (reply, result) = mpsc::sync_channel(1);
+        sender
+            .send(WriteRequest {
+                model: model.clone(),
+                reply: Some(reply),
+            })
+            .map_err(|_| "Хранилище недоступно".to_string())?;
+        result
+            .recv()
+            .map_err(|_| "Хранилище недоступно".to_string())?
+    }
+
     pub(super) fn finish(&mut self, model: &Model) {
         if let Some(sender) = self.sender.take() {
-            let _ = sender.send(model.clone());
+            let _ = sender.send(WriteRequest {
+                model: model.clone(),
+                reply: None,
+            });
         }
         if let Some(thread) = self.join.take() {
             let _ = thread.join();

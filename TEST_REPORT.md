@@ -1,19 +1,31 @@
-# Chrome-Rust CEF beta.3 — проверки и границы
+# Chrome-Rust CEF beta.4 — проверки и границы
 
-Основа: опубликованный beta.2, commit 6a915335556e1dd1bd9eaf9c8c2beec7920dd41f. На beta.2 реально прошли два Windows CI с оригинальным CEF 158.0.7, native x64 MSVC build, 237 runtime files, окно/JSON/HTTP, две вкладки, переключение, локальный download 1 MiB SHA256, нормальная сессия и выход. Это история предыдущей версии.
+## История beta.3
 
-## Beta.3 локально
-- 58/58 Linux Rust unit tests (включая lifecycle, navigation, storage, downloads, resource policy).
-- 17/17 loopback fixture protocol tests (контролируемые WAV и paced 16 MiB downloads).
-- 5/5 чистых layout tests (72–288 DPI и узкие/широкие окна; 1456 toolbar, 2096 tab и 25 compact address test states).
-- Linux Clippy и Windows x64 API Clippy с cef/dox (без нативной линковки), Rustfmt. Эти проверки не создают Windows EXE.
-- PowerShell AST: 11 scripts и 10 workflow blocks, Bash syntax: 17 blocks; 3 C# QA declaration modules compiled using official parser. Native Windows runtime still requires CI.
-- Beta.2 Setup exact SHA256 8e58a7bca3289eb00ec785279529c673663169fbaa1cc2bc9f01dcc0927bb38a actually passed interactive install→installed CEF native smoke 7/7→interactive uninstall, markers intact (run 51808515127). This is historical beta.2 evidence, not beta.3 proof.
+Beta.3 `8febfbbcb95cdb6e829c2ce059901cb9a582a82b`: [native Windows CI](https://github.com/ytkajjj-lang/CHROME-RUST/actions/runs/51810535187) PASS. Нативная сборка/линковка CEF x64; 237 runtime files с SHA; окно/две вкладки/навигация/1 MiB download, pause/resume/cancel 16 MiB, восстановление сессии, локальная PCM-проверка переключения/сворачивания/параллельной загрузки и интерактивный install→launch→uninstall. [Beta.3 release](https://github.com/ytkajjj-lang/CHROME-RUST/releases/tag/v0.1.0-beta.3) опубликован после этих проверок. Это не результат beta.4.
 
-## Native Windows CI
-Actual latest result: [Actions](https://github.com/ytkajjj-lang/CHROME-RUST/actions). Candidate publication gates require compile/link of actual CEF, verify runtime manifest, isolated native window/JS startup, tabs/navigation/1MiB download normal exit, paced 16MiB native pause/resume/cancel checks, actual same-profile session restart with lazy inactive tab, and separate genuine local media gesture/timeline/visibility/download overlap test. If media automation cannot produce a trusted activation or test fails, report that rather than relaxing sandbox/autoplay or substituting a fake result. Evidence files are isolated fixture logs, no personal profile.
+## Beta.4: локальные алгоритмы
 
-## Не проверено по умолчанию
-Ручная видимая отрисовка/читабельность каждой DPI, Narrator, физический звук, YouTube/account/DRM, реальные CPU/RAM/FPS 8GB GTX1050Ti с игрой, длительная работа, licensed codecs. Tailored Windows runner memory snapshots are only phase-specific test process private/working-set. Never extrapolate them to target PC.
+Portable Rust/fixture/layout tests и Windows API Clippy dox проверяют модель, callback guards, геометрию, повреждённое хранилище истории, copy-on-write и отсутствие лишнего idle polling. `cef/dox` — проверка типов, не нативный CEF EXE. Точное число тестов — в логе соответствующего commit CI.
 
-Beta release is not a stable browser guarantee. Actual results, current code and assets are always verifiable from the corresponding CI commit/release.
+Детерминированный синтетический сценарий 200 завершённых загрузок × 7 200 полусекундных тиков: менеджер beta.3 посещал 2 880 000 строк при обслуживании/очистке и форматировал 1 440 000 строк при открытой неизменной панели; новый idle gate после первого снимка выполняет 0 таких операций. Изолированное измерение цикла 200×100 000 ticks (медиана пяти запусков) — примерно 27,94 ms против 0,058 ms. Это отдельный алгоритм, **не** измерение суммарной загрузки CPU браузера, GPU, реального FPS или RAM. При десяти загруженных вкладках статическое число вызовов ShowWindow за один sync_views снижено 29→10, SetWindowPos 3→2; это число операций, не бенчмарк FPS.
+
+## Windows release gate
+
+Актуальная проверка [CI](https://github.com/ytkajjj-lang/CHROME-RUST/actions) должна успешно собрать и связать официальный runtime CEF с включённым sandbox, проверить полный manifest, распаковать пакет, запустить реальный HWND с локальной тестовой страницей/JS callback, переключить вкладки и выполнить реальные загрузки с проверкой SHA. Расширенные тесты проверяют нормальный выход, повторный запуск сессии, lazy tab, opt-in историю/редактирование адресов/очистку и длинный контролируемый PCM timeline в сочетании с переключением, сворачиванием и загрузкой файла. Свежий Setup EXE публикуется только после интерактивного install→launch installed browser→uninstall, проверки контрольных сумм и сохранности маркеров профиля. Сведения о точном артефакте и проверенном коммите — в release.
+
+## Ограничения
+
+Тесты loopback используют собственный синтетический PCM-сигнал, не музыку и не видеоматериал YouTube. Windows hosted runner не эквивалентен GTX1050Ti/8GB: физический звук, GPU-декодирование конкретного видео, игры, аккаунты, DRM, licensed codecs, ручная видимая отрисовка на каждом DPI и Narrator требуют отдельных проверок. Суммарный Working Set процессов может повторно учитывать общие страницы. История очищает только соответствующий локальный файл, а не кеш, cookies или session/bookmarks; не является безопасным физическим стиранием диска. Release остаётся beta, не обещанием отсутствия багов.
+
+### Дополнительные beta.4 gates
+
+Поставляются независимые официальные CEF x64/x86 одной версии: windows32 minimal 159 212 571 B, SHA-256 `490853c442a2008a9e88c33ea05fbfa55d716a54254f2b526e3371961b65adcb`; локально проверены полный архив и 953 нормализованных файла, 7 архитектурно правильных PE32-образов; x86 не содержит `dxcompiler.dll`, отсутствующий официальный компонент не подменяется. В native Windows job проверяются правильные PE и процесс x86 WOW64 (не 32-bit OS), после чего отдельный интерактивный Setup x86. Пакеты beta.4 включают один оригинальный host icon, vendor runtime не изменён.
+
+Опциональный двухпоточный VP9 fixture создаёт два разных синтетических немых 1280×720×30 fps видео (15 s, не чужой контент) установленным FFmpeg, либо явно SKIP. Реальный CEF должен подтвердить продвижение renderer frame/timeline обеих страниц и HTTP receipts. Измеряем cold launch и warm same-window switch, first observed frame, dropped/total frames. Изолированная beta.3 с проверенным SHA запускается на том же x64 runner для диагностического сопоставления тех же fixture; один последовательный тест не является точным сравнением реального оборудования. GPU Engine counters только по принадлежащим тесту PID при наличии; отсутствие counter/физического устройства честно помечается.
+
+Нативный тест Settings проверяет default-off, реальную ручную проверку официального GitHub, явное включение автопроверки при запуске, два перезапуска, отключение; сетевой отказ считается только корректно отображённой ошибкой, не успешным ответом. Не открывает release и не запускает установщик механизма обновления. Проверка Setup отдельно фактически запускает и удаляет утверждённый новый установщик.
+
+**Текущий x86 blocker (до нативного CI):** официальные `cef-dll-sys` i686 CEF callback pointers `extern "stdcall"` есть, но опубликованный `cef 158.1.1` Rust wrapper генератор пропускает их (например ImplReadHandler/ImplTask); полный i686 `cef/dox` падает в upstream crate (E0407/E0599/E0308). Исправление должно сохранить исходный ABI и пройти реальную линковку/запуск/установку. До этого x86 workflow вручную диагностический, x86 Setup не публикуется. x64 не использует этот сломанный i686 wrapper. Изолированный WinHTTP-модуль type-check x86/x64 прошёл, это не означает полный браузер x86.
+
+Локальная интеграция: 96/96 Rust (один ручной микро-бенчмарк отдельно ignored стандартным запуском), 22/22 fixture tests, 9/9 package/PE, 7/7 standalone native layout, x64 `cef/dox` Clippy и portable Clippy без предупреждений. Это проверка исходников; реальные native результаты относятся к exact CI commit.

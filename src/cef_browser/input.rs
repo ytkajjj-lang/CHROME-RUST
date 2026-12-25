@@ -35,6 +35,9 @@ fn shortcut(key: i32, ctrl: bool, shift: bool, alt: bool) -> Option<Command> {
         (0x25, false, false, true) => Some(Command::Back),
         (0x27, false, false, true) => Some(Command::Forward),
         (0x4a, true, false, false) => Some(Command::ToggleDownloads),
+        (0xbc, true, false, false) => Some(Command::ToggleSettings),
+        (0x48, true, false, false) => Some(Command::ToggleHistory),
+        (0x47, true, true, false) => Some(Command::ShowGpuStatus),
         (0x44, true, false, false) => Some(Command::ToggleBookmark),
         (0x42, true, false, false) => Some(Command::ToggleBookmarks),
         (0x7a, false, false, false) => Some(Command::ToggleFullscreen),
@@ -55,6 +58,29 @@ mod tests {
             shortcut(0x54, true, true, false),
             Some(Command::ReopenTab)
         ));
+        assert!(matches!(
+            shortcut(0x48, true, false, false),
+            Some(Command::ToggleHistory)
+        ));
+        assert!(shortcut(0x48, true, true, false).is_none());
+        assert!(matches!(
+            shortcut(0x47, true, true, false),
+            Some(Command::ShowGpuStatus)
+        ));
+        // Only Ctrl+Shift+G, never a normal page input or Alt combination.
+        for ctrl in [false, true] {
+            for shift in [false, true] {
+                for alt in [false, true] {
+                    assert_eq!(
+                        matches!(
+                            shortcut(0x47, ctrl, shift, alt),
+                            Some(Command::ShowGpuStatus)
+                        ),
+                        ctrl && shift && !alt
+                    );
+                }
+            }
+        }
         assert!(shortcut(0x54, true, false, true).is_none());
         assert!(shortcut(0x54, false, false, false).is_none());
     }

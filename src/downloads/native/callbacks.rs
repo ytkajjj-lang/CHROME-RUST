@@ -67,8 +67,9 @@ impl DownloadManager {
             speed: Speed::default(),
             pending: None,
             unconfirmed: false,
-            cleanup_attempts: 0,
+            cleanup: CleanupRetry::default(),
         });
+        inner.gate.changed(true);
         drop(inner);
         // Returning true without continuing cancels an invalid or unsavable download.
         if let Some(path) = path_for_cef {
@@ -150,6 +151,8 @@ impl DownloadManager {
             if row.selected.is_none() {
                 return;
             }
+            let before_active = row.active();
+            let before_state = row.state;
             // Refuse to expose a completed file elsewhere (e.g. CEF's fallback temp path).
             let actual = actual.filter(|path| {
                 path.is_absolute()
@@ -169,21 +172,28 @@ impl DownloadManager {
                 state
             };
             if state != State::Running {
-                row.speed.sample(Instant::now(), received, false);
+                let _ = row.speed.sample(Instant::now(), received, false);
             }
             if row.pending.is_some_and(|p| p.confirmed(row.state)) {
                 row.pending = None;
                 row.unconfirmed = false;
+            } else if row.state != before_state && row.pending.is_none() {
+                // A late native state transition supersedes an expired-command notice.
+                row.unconfirmed = false;
             }
-            if matches!(state, State::Running | State::Paused | State::Interrupted) {
-                if callback.is_some() {
-                    std::mem::replace(&mut row.callback, callback)
+            let previous_callback =
+                if matches!(state, State::Running | State::Paused | State::Interrupted) {
+                    if callback.is_some() {
+                        std::mem::replace(&mut row.callback, callback)
+                    } else {
+                        None
+                    }
                 } else {
-                    None
-                }
-            } else {
-                row.callback.take()
-            }
+                    row.callback.take()
+                };
+            let membership_changed = before_active != row.active();
+            inner.gate.changed(membership_changed);
+            previous_callback
         };
         drop(old);
     }

@@ -1,0 +1,193 @@
+param(
+    [Parameter(Mandatory=$true)][System.Diagnostics.Process]$Browser,
+    [Parameter(Mandatory=$true)]$Manifest,
+    [Parameter(Mandatory=$true)][string]$RequestLog,
+    [Parameter(Mandatory=$true)][string]$ProfileDirectory,
+    [Parameter(Mandatory=$true)][string]$DownloadDirectory,
+    [Parameter(Mandatory=$true)][string]$QaDirectory,
+    [Parameter(Mandatory=$true)][string]$Exe,
+    [int]$TimeoutSeconds=90
+)
+$ErrorActionPreference='Stop'
+# Update HTTP requests go only through the browser's real own-repository check.
+# Do not run even this test against personal desktop/session/profile.
+if ($env:OS -ne 'Windows_NT' -or $env:GITHUB_ACTIONS -ne 'true' -or
+    $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $TimeoutSeconds -lt 30 -or $TimeoutSeconds -gt 120) {
+    throw 'Settings update QA requires disposable hosted Windows CI and bounded timeout.'
+}
+$base=[string]$Manifest.base_url
+if ($base -notmatch '^http://127\.0\.0\.1:[0-9]+$' -or $Manifest.start_url -ne ($base+'/one')) { throw 'Only the local fixture is allowed.' }
+$qa=(Resolve-Path -LiteralPath $QaDirectory).Path
+if ((Split-Path -Leaf $qa) -notmatch '^ChromeRust-QA-[a-f0-9]{32}$' -or $qa -ne (Join-Path ([IO.Path]::GetTempPath()) (Split-Path -Leaf $qa))) { throw 'Unexpected isolated settings root.' }
+foreach ($path in @($qa,$ProfileDirectory,$DownloadDirectory,$RequestLog)) {
+    if ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Reparse point in QA paths.' }
+}
+$profile=(Resolve-Path -LiteralPath $ProfileDirectory).Path
+$downloadRoot=(Resolve-Path -LiteralPath $DownloadDirectory).Path
+$log=(Resolve-Path -LiteralPath $RequestLog).Path
+if ($profile -ne (Join-Path $qa 'profile') -or $downloadRoot -ne (Join-Path $qa 'downloads') -or $log -ne (Join-Path $qa 'requests.jsonl')) { throw 'Fixture paths escaped isolated root.' }
+$exePath=(Resolve-Path -LiteralPath $Exe).Path
+if ((Split-Path -Leaf $exePath) -ne 'chrome-rust.exe') { throw 'Expected verified bundle bootstrap.' }
+if (-not ('ChromeRustQaWin32' -as [type])) { Add-Type -Path (Join-Path $PSScriptRoot 'OwnedWin32.cs') }
+$sessionPath=Join-Path $profile 'session.json'
+$evidence=Join-Path $qa 'settings-controls.json'
+$steps=New-Object 'System.Collections.Generic.List[object]'
+$step='setup'
+$restarted=New-Object 'System.Collections.Generic.List[System.Diagnostics.Process]'
+$owner=[uint32]$Browser.Id
+$root=[IntPtr]$Browser.MainWindowHandle
+[ChromeRustQaWin32]::ValidateRoot($root,$owner)
+$initial='Проверка обновлений ещё не выполнялась.'
+$pending='Проверяем официальный GitHub релиз…'
+$off='Автоматическая проверка обновлений при запуске: выключена'
+$on='Автоматическая проверка обновлений при запуске: включена'
+function Pass-Step([string]$Label,[object]$Details=$null) {
+    $steps.Add([pscustomobject]@{test=$Label;result='PASS';details=$Details})
+    Write-Host "Settings: PASS $Label"
+}
+function Completed([string]$Route,[int]$Status=200) {
+    return @(Get-Content -LiteralPath $log | ForEach-Object { try { $_|ConvertFrom-Json -ErrorAction Stop } catch {} } | Where-Object {
+        $_.route -eq $Route -and $_.method -eq 'GET' -and $_.status -eq $Status -and $_.completed -eq $true
+    }).Count
+}
+function Wait-Until([System.Diagnostics.Process]$Process,[string]$Label,[scriptblock]$Predicate) {
+    $deadline=(Get-Date).AddSeconds($TimeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        $Process.Refresh()
+        if ($Process.HasExited) { throw "Browser exited during $Label ($($Process.ExitCode))" }
+        if (& $Predicate) { return }
+        Start-Sleep -Milliseconds 150
+    }
+    throw "Timeout waiting for $Label"
+}
+function Pref-Is([bool]$Enabled) {
+    try {
+        $s=Get-Content -LiteralPath $sessionPath -Raw -ErrorAction Stop|ConvertFrom-Json -ErrorAction Stop
+        return $s.version -eq 1 -and $s.prefs.check_updates_on_start -is [bool] -and
+            $s.prefs.check_updates_on_start -eq $Enabled -and @($s.tabs).Count -eq 1 -and
+            $s.active -eq 0 -and $s.tabs[0].url -eq ($base+'/one')
+    } catch { return $false }
+}
+function Open-Settings([System.Diagnostics.Process]$Process,[IntPtr]$Window,[uint32]$PidValue) {
+    if (![ChromeRustQaWin32]::SettingsPanelOpen($Window,$PidValue)) {
+        [ChromeRustQaWin32]::ToggleSettingsPanel($Window,$PidValue)
+    }
+    Wait-Until $Process 'owned Settings header' { [ChromeRustQaWin32]::SettingsPanelOpen($Window,$PidValue) }
+}
+function Status-Class([string]$Status) {
+    if ($Status -eq $initial) { return 'NOT_CHECKED' }
+    if ($Status -eq $pending) { return 'CHECKING' }
+    if ($Status -eq 'Более новой проверенной beta для этой архитектуры нет.') { return 'NO_NEW_BETA' }
+    if ($Status -match '^Доступна beta v?[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+\. Хеш из API совпал с опубликованным SHA-256\. Файл не скачан и не проверен; beta может быть неподписанной\.$') { return 'VERIFIED_NEW_BETA' }
+    if ($Status -match '^Не удалось проверить обновления: .+$') { return 'EXPLICIT_CHECK_ERROR' }
+    if ($Status -eq 'Не удалось запустить проверку обновлений.') { throw 'Update worker failed to start (not a reachability skip).' }
+    throw 'Unexpected update status; no success or arbitrary error accepted.'
+}
+function Complete-Check([System.Diagnostics.Process]$Process,[IntPtr]$Window,[uint32]$PidValue,[string]$Kind) {
+    Wait-Until $Process "$Kind actual update check terminal status" {
+        $state=Status-Class ([ChromeRustQaWin32]::SettingsStatus($Window,$PidValue))
+        if ($state -in @('NOT_CHECKED','CHECKING')) { return $false }
+        ([ChromeRustQaWin32]::SettingsReleaseAvailable($Window,$PidValue) -eq ($state -eq 'VERIFIED_NEW_BETA'))
+    }
+    $state=Status-Class ([ChromeRustQaWin32]::SettingsStatus($Window,$PidValue))
+    if ([ChromeRustQaWin32]::SettingsReleaseAvailable($Window,$PidValue) -ne ($state -eq 'VERIFIED_NEW_BETA')) { throw 'Unexpected release-open control state.' }
+    Write-Host "Settings $Kind check outcome: $state (network failures explicitly reported, never claimed success)"
+    return $state
+}
+function Capture-Settings([System.Diagnostics.Process]$Process,[IntPtr]$Window,[uint32]$PidValue) {
+    if (![ChromeRustQaWin32]::SettingsPanelOpen($Window,$PidValue) -or
+        [ChromeRustQaWin32]::Address($Window,$PidValue) -ne ($base+'/one')) { throw 'Incorrect fixture settings screenshot state.' }
+    $winPS=Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
+    $helper=Join-Path $PSScriptRoot 'CaptureOwnedWindow.ps1'
+    $output=Join-Path $qa 'native-window-settings.png'
+    try {
+        $started=$Process.StartTime.ToUniversalTime().ToString('o')
+        $capture=Start-Process -FilePath $winPS -ArgumentList @('-NoProfile','-NonInteractive','-STA','-File',('"' + $helper + '"'),'-RootHandle',([string]$Window.ToInt64()),'-OwnerPid',([string]$PidValue),'-StartedUtc',$started,'-OutputPath',('"' + $output + '"')) -PassThru
+        try {
+            $ok=$capture.WaitForExit(15000)
+            if (!$ok) { Stop-Process -Id $capture.Id -Force -ErrorAction SilentlyContinue }
+            if ($ok -and $capture.ExitCode -eq 0 -and (Test-Path -LiteralPath $output -PathType Leaf)) { return 'CAPTURED' }
+        } finally { $capture.Dispose() }
+    } catch { }
+    return 'UNAVAILABLE'
+}
+function Close-One([System.Diagnostics.Process]$Process) {
+    # Never click arbitrary modals. No external page was opened and only one
+    # local fixture tab exists; any unexpected prompt fails.
+    if (!$Process.CloseMainWindow() -or !$Process.WaitForExit($TimeoutSeconds*1000)) { throw 'Settings fixture refused normal exit.' }
+    $Process.Refresh()
+    if ($Process.ExitCode -ne 0) { throw "Settings fixture exit code $($Process.ExitCode)." }
+}
+function Start-Restored([bool]$Expected) {
+    $oneBefore=Completed '/one';$jsBefore=Completed '/render-ready' 204
+    $proc=Start-Process -FilePath $exePath -ArgumentList @('--profile-dir',('"' + $profile + '"'),'--download-dir',('"' + $downloadRoot + '"')) -WorkingDirectory (Split-Path -Parent $exePath) -PassThru
+    $restarted.Add($proc)
+    $procOwner=[uint32]$proc.Id
+    Wait-Until $proc 'restored local fixture and preference' {
+        $newWindow=[IntPtr]$proc.MainWindowHandle
+        if ($newWindow -eq [IntPtr]::Zero) { return $false }
+        [ChromeRustQaWin32]::ValidateRoot($newWindow,$procOwner)
+        (Completed '/one') -gt $oneBefore -and (Completed '/render-ready' 204) -gt $jsBefore -and (Pref-Is $Expected)
+    }
+    return $proc
+}
+try {
+    $step='default startup update check off with idle status and no verified release action'
+    Open-Settings $Browser $root $owner
+    Wait-Until $Browser 'default off persisted' { Pref-Is $false }
+    if ([ChromeRustQaWin32]::SettingsAutoText($root,$owner) -ne $off -or
+        (Status-Class ([ChromeRustQaWin32]::SettingsStatus($root,$owner))) -ne 'NOT_CHECKED' -or
+        [ChromeRustQaWin32]::SettingsReleaseAvailable($root,$owner)) { throw 'Fresh settings not default-off/unchecked.' }
+    $screenshot=Capture-Settings $Browser $root $owner
+    Pass-Step $step @{owned_hwnd_capture=$screenshot;limitation='Best-effort PrintWindow, not visual acceptance.'}
+
+    $step='manual Check Now executes real own GitHub update check while startup off'
+    [ChromeRustQaWin32]::PostSettingsAction($root,$owner,'check')
+    $manual=Complete-Check $Browser $root $owner 'manual'
+    if (!(Pref-Is $false)) { throw 'Manual check unexpectedly changed startup permission.' }
+    Pass-Step $step @{network_outcome=$manual;release_action_clicked=$false}
+
+    $step='explicit opt-in consent persists startup check on'
+    [ChromeRustQaWin32]::PostSettingsAction($root,$owner,'enable')
+    Wait-Until $Browser 'exact startup update opt-in modal' { [ChromeRustQaWin32]::ConfirmOwnedUpdateOptIn($root,$owner) }
+    Wait-Until $Browser 'enabled preference and caption' { (Pref-Is $true) -and [ChromeRustQaWin32]::SettingsAutoText($root,$owner) -eq $on }
+    Close-One $Browser
+    if (!(Pref-Is $true)) { throw 'Enabled preference did not survive normal close.' }
+    Pass-Step $step
+
+    $step='real restart restores opt-in and performs startup update check'
+    $enabledRun=Start-Restored $true
+    $enabledOwner=[uint32]$enabledRun.Id;$enabledRoot=[IntPtr]$enabledRun.MainWindowHandle
+    Open-Settings $enabledRun $enabledRoot $enabledOwner
+    if ([ChromeRustQaWin32]::SettingsAutoText($enabledRoot,$enabledOwner) -ne $on) { throw 'Restart did not restore enabled control.' }
+    $automatic=Complete-Check $enabledRun $enabledRoot $enabledOwner 'startup'
+    Pass-Step $step @{network_outcome=$automatic;release_action_clicked=$false}
+
+    $step='disable persisted; next real restart remains off and unchecked'
+    [ChromeRustQaWin32]::PostSettingsAction($enabledRoot,$enabledOwner,'disable')
+    Wait-Until $enabledRun 'disabled preference and caption' { (Pref-Is $false) -and [ChromeRustQaWin32]::SettingsAutoText($enabledRoot,$enabledOwner) -eq $off }
+    Close-One $enabledRun
+    $disabledRun=Start-Restored $false
+    $disabledOwner=[uint32]$disabledRun.Id;$disabledRoot=[IntPtr]$disabledRun.MainWindowHandle
+    Open-Settings $disabledRun $disabledRoot $disabledOwner
+    if ([ChromeRustQaWin32]::SettingsAutoText($disabledRoot,$disabledOwner) -ne $off -or
+        (Status-Class ([ChromeRustQaWin32]::SettingsStatus($disabledRoot,$disabledOwner))) -ne 'NOT_CHECKED' -or
+        [ChromeRustQaWin32]::SettingsReleaseAvailable($disabledRoot,$disabledOwner)) { throw 'Disabled restart unexpectedly checked or exposed a release.' }
+    Close-One $disabledRun
+    if (!(Pref-Is $false)) { throw 'Final disabled preference or local session mismatch.' }
+    Pass-Step $step
+    [pscustomobject]@{status='PASS';steps=$steps.ToArray();note='Real opt-in/manual check path. EXPLICIT_CHECK_ERROR is not a successful network response. No release opened, installer downloaded or launched. Only fresh isolated profile.'}|ConvertTo-Json -Depth 6|Set-Content -LiteralPath $evidence -Encoding utf8
+} catch {
+    $steps.Add([pscustomobject]@{test=$step;result='FAIL';error=$_.Exception.Message})
+    [pscustomobject]@{status='FAIL';steps=$steps.ToArray()}|ConvertTo-Json -Depth 6|Set-Content -LiteralPath $evidence -Encoding utf8
+    throw
+} finally {
+    foreach ($proc in $restarted) {
+        $proc.Refresh()
+        if (!$proc.HasExited) {
+            [void]$proc.CloseMainWindow()
+            if (!$proc.WaitForExit(10000)) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+        }
+        $proc.Dispose()
+    }
+}

@@ -1,6 +1,6 @@
 [package]
 name = "chrome-rust"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 edition = "2024"
 rust-version = "1.101"
 description = "Chrome-Rust: a native Windows browser shell with a bundled CEF Chromium runtime"
@@ -24,6 +24,8 @@ windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
+    "Win32_Networking_WinHttp",
+    "Win32_Security_Cryptography",
     "Win32_System_Com",
     "Win32_System_LibraryLoader",
     "Win32_UI_HiDpi",
