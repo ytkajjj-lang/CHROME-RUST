@@ -81,9 +81,9 @@ function Owned-Windows($Tracking) {
     return @([InstallerQaNative]::Snapshot($ids))
 }
 function Trace-Owned($Tracking, $Windows) {
-    $ids = @(Get-LiveOwned $Tracking)
-    $processes = @($ids | ForEach-Object {
-        $p = Get-Process -Id $_ -ErrorAction SilentlyContinue
+    $ids = Get-LiveOwned $Tracking
+    $processes = @(foreach ($ownedId in $ids) {
+        $p = Get-Process -Id $ownedId -ErrorAction SilentlyContinue
         if ($p) { "$($p.Id)/session$($p.SessionId)" }
     })
     $summary = @($Windows | ForEach-Object {
