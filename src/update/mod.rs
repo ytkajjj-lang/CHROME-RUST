@@ -9,16 +9,21 @@ mod protocol;
 mod winhttp;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Architecture {
-    X64,
-    X86,
+pub enum Platform {
+    WindowsX64,
+    WindowsX86,
+    LinuxX64,
 }
-#[cfg(any(windows, test))]
-impl Architecture {
-    fn suffix(self) -> &'static str {
-        match self {
-            Self::X64 => "x64",
-            Self::X86 => "x86",
+impl Platform {
+    pub fn current() -> Result<Self, UpdateError> {
+        if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+            Ok(Self::WindowsX64)
+        } else if cfg!(all(target_os = "windows", target_arch = "x86")) {
+            Ok(Self::WindowsX86)
+        } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            Ok(Self::LinuxX64)
+        } else {
+            Err(UpdateError::UnsupportedPlatform)
         }
     }
 }
@@ -45,6 +50,8 @@ pub enum UpdateError {
     HttpStatus(u16),
     Network,
     UnsupportedPlatform,
+    IncompatibleRelease,
+    StaleChannel,
 }
 impl fmt::Display for UpdateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -68,7 +75,15 @@ impl fmt::Display for UpdateError {
             Self::Timeout => f.write_str("Не удалось завершить проверку обновлений вовремя."),
             Self::HttpStatus(code) => write!(f, "Сервер обновлений вернул HTTP {code}."),
             Self::Network => f.write_str("Не удалось безопасно подключиться к GitHub."),
-            Self::UnsupportedPlatform => f.write_str("Проверка обновлений доступна в Windows."),
+            Self::UnsupportedPlatform => {
+                f.write_str("Проверка обновлений недоступна на этой платформе.")
+            }
+            Self::IncompatibleRelease => {
+                f.write_str("В опубликованной beta нет пакета для этой ОС и архитектуры.")
+            }
+            Self::StaleChannel => f.write_str(
+                "Локальная версия новее опубликованной beta; понижение версии запрещено.",
+            ),
         }
     }
 }
@@ -79,14 +94,17 @@ impl std::error::Error for UpdateError {}
 #[cfg(windows)]
 pub fn check_for_update(
     current_version: &str,
-    arch: Architecture,
+    platform: Platform,
 ) -> Result<Option<UpdateInfo>, UpdateError> {
-    protocol::check_with(&winhttp::WinHttp, current_version, arch)
+    if Platform::current()? != platform {
+        return Err(UpdateError::UnsupportedPlatform);
+    }
+    protocol::check_with(&winhttp::WinHttp, current_version, platform)
 }
 #[cfg(not(windows))]
 pub fn check_for_update(
     _current_version: &str,
-    _arch: Architecture,
+    _platform: Platform,
 ) -> Result<Option<UpdateInfo>, UpdateError> {
     Err(UpdateError::UnsupportedPlatform)
 }

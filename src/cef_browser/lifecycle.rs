@@ -28,7 +28,7 @@ wrap_life_span_handler! {
             let child = host.as_ref().map(|host| HWND(host.window_handle().0.cast())).unwrap_or_default();
             let browser_id = browser.identifier();
             *state.browser.borrow_mut() = Some(browser.clone());
-            let view = View::from_created(state.browser.clone(), browser_id, state.container, child);
+            let view = View::from_created(state.browser.clone(), state.commit.clone(), state.homes.clone(), browser_id, state.container, child);
             let delivered = state.send(BrowserEvent::Created { id: key.id, generation: key.generation, view });
             if host.is_none() {
                 state.send(BrowserEvent::ProcessFailed { id: key.id, generation: key.generation, message: "CEF не вернул окно вкладки.".into() });

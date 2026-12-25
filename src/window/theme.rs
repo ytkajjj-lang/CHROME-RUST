@@ -100,17 +100,7 @@ impl State {
                 && hovered != self.h(ID_PANEL_HEADER)
                 && hovered != self.h(ID_HISTORY_INFO)
             {
-                let audible = self
-                    .tabs
-                    .borrow()
-                    .iter()
-                    .any(|t| t.hwnd == hovered && t.audible);
-                let caption = get_text(hovered);
-                Some(if audible {
-                    format!("Звук · {caption}")
-                } else {
-                    caption
-                })
+                Some(get_text(hovered))
             } else {
                 None
             }
@@ -169,5 +159,51 @@ impl State {
             }
             self.render_status();
         }
+    }
+}
+
+impl Window {
+    /// Replace the two owned Win32 brushes once per validated palette change;
+    /// existing native controls and CEF pages survive. Theme affects chrome only.
+    pub fn set_theme(&self, theme: ThemePalette) -> Result<()> {
+        let s = &self.state;
+        if s.palette.get() == theme {
+            return Ok(());
+        }
+        unsafe {
+            let bg = CreateSolidBrush(theme.background().colorref());
+            let control = CreateSolidBrush(theme.control().colorref());
+            if bg.is_null() || control.is_null() {
+                if !bg.is_null() {
+                    DeleteObject(bg);
+                }
+                if !control.is_null() {
+                    DeleteObject(control);
+                }
+                return Err(Error::from_thread());
+            }
+            let old_bg = s.bg.replace(bg);
+            let old_control = s.button_bg.replace(control);
+            s.palette.set(theme);
+            let dark = i32::from(theme.is_dark());
+            DwmSetWindowAttribute(
+                s.hwnd.get(),
+                20,
+                (&dark as *const i32).cast(),
+                mem::size_of::<i32>() as u32,
+            );
+            if !old_bg.is_null() {
+                DeleteObject(old_bg);
+            }
+            if !old_control.is_null() {
+                DeleteObject(old_control);
+            }
+            InvalidateRect(s.hwnd.get(), ptr::null(), 1);
+            let handles: Vec<_> = s.controls.borrow().values().map(|c| c.hwnd).collect();
+            for h in handles {
+                InvalidateRect(h, ptr::null(), 1);
+            }
+        }
+        Ok(())
     }
 }

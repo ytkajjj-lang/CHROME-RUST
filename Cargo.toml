@@ -1,9 +1,9 @@
 [package]
 name = "chrome-rust"
-version = "0.1.0-beta.4"
+version = "0.1.0-beta.5"
 edition = "2024"
 rust-version = "1.101"
-description = "Chrome-Rust: a native Windows browser shell with a bundled CEF Chromium runtime"
+description = "Chrome-Rust: native browser shell with bundled CEF Chromium (Windows and Linux preview)"
 license = "MIT"
 repository = "https://github.com/ytkajjj-lang/CHROME-RUST"
 publish = false
@@ -11,6 +11,17 @@ autobins = false
 
 [lib]
 crate-type = ["rlib", "cdylib"]
+
+[features]
+linux-desktop = ["dep:cef"]
+
+[[bin]]
+name = "chrome-rust-linux"
+path = "src/linux.rs"
+required-features = ["linux-desktop"]
+
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+cef = { version = "=158.1.1", default-features = false, features = ["sandbox"], optional = true }
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -32,6 +43,7 @@ windows = { version = "0.62", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_Controls",
+    "Win32_UI_Controls_Dialogs",
     "Win32_System_Threading",
     "Win32_System_SystemInformation",
     "Win32_UI_WindowsAndMessaging",

@@ -21,8 +21,16 @@ pub(super) unsafe extern "system" fn container_proc(
                 FillRect(w as Handle, &rect(hwnd), brush);
                 1
             }
+            WM_SIZE => {
+                if let Some(state) = get_state(GetParent(hwnd)) {
+                    state.resize_engine_child(hwnd);
+                }
+                DefWindowProcW(hwnd, msg, w, l)
+            }
             WM_NCDESTROY => {
                 if let Some(state) = get_state(GetParent(hwnd)) {
+                    state.forget_placement(hwnd);
+                    state.engine_children.borrow_mut().remove(&hwnd);
                     state
                         .containers
                         .borrow_mut()
@@ -60,12 +68,17 @@ pub(super) unsafe extern "system" fn child_proc(
             return CallWindowProcW(orig, hwnd, msg, w, l);
         };
         let is_edit = hwnd == state.h(ID_EDIT);
+        let is_text_edit = is_edit || state.settings_is_edit(hwnd);
         if is_edit && (msg == WM_SETFOCUS || msg == WM_KILLFOCUS) {
             state.invalidate_address_shell();
         }
         match msg {
             WM_MOUSEMOVE => state.hover_control(hwnd),
-            WM_MOUSELEAVE | WM_NCDESTROY => state.clear_hover(hwnd),
+            WM_MOUSELEAVE => state.clear_hover(hwnd),
+            WM_NCDESTROY => {
+                state.forget_placement(hwnd);
+                state.clear_hover(hwnd);
+            }
             _ => {}
         }
         if msg == WM_MOUSEWHEEL
@@ -99,7 +112,7 @@ pub(super) unsafe extern "system" fn child_proc(
                 }
                 return 0;
             }
-            let button = !is_edit
+            let button = !is_text_edit
                 && w == 13
                 && state
                     .controls
@@ -112,7 +125,7 @@ pub(super) unsafe extern "system" fn child_proc(
                 }
                 return 0;
             }
-            if is_edit && w == 0x41 && state.modifiers() == (true, false, false) {
+            if is_text_edit && w == 0x41 && state.modifiers() == (true, false, false) {
                 SendMessageW(hwnd, EM_SETSEL, 0, -1);
                 return 0;
             }
@@ -120,7 +133,7 @@ pub(super) unsafe extern "system" fn child_proc(
         if msg == WM_CHAR
             && (w == 9
                 || w == 13
-                || (is_edit
+                || (is_text_edit
                     && ((w == 1 && state.modifiers() == (true, false, false))
                         || state.shortcut_char(w))))
         {
@@ -182,6 +195,7 @@ pub(super) unsafe extern "system" fn window_proc(
                 0
             }
             WM_DPICHANGED => {
+                state.invalidate_placements();
                 state.update_dpi(w as u32 & 0xffff);
                 if !state.full.get() && l != 0 {
                     let r = &*(l as *const RECT);
@@ -262,6 +276,8 @@ pub(super) unsafe extern "system" fn window_proc(
                         Panel::Settings => Command::ToggleSettings,
                         _ => Command::ToggleDownloads,
                     });
+                } else if code == 0 && state.settings_category_click(id) {
+                    // A native section switch changes layout only.
                 } else if code == 0 {
                     let action = state
                         .controls
@@ -280,19 +296,20 @@ pub(super) unsafe extern "system" fn window_proc(
             }
             WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => {
                 let dc = w as Handle;
-                SetTextColor(dc, TEXT);
+                let palette = state.palette.get();
+                SetTextColor(dc, palette.text().colorref());
                 SetBkColor(
                     dc,
                     if msg == WM_CTLCOLOREDIT {
-                        CONTROL
+                        palette.control().colorref()
                     } else {
-                        BACKGROUND
+                        palette.background().colorref()
                     },
                 );
                 if msg == WM_CTLCOLOREDIT {
-                    state.button_bg as isize
+                    state.button_bg.get() as isize
                 } else {
-                    state.bg as isize
+                    state.bg.get() as isize
                 }
             }
             WM_DRAWITEM if l != 0 => {

@@ -668,7 +668,93 @@ fn opaque_engine_page_cannot_inherit_or_persist_previous_site_identity() {
     model.save(&profile.0).unwrap();
     let saved = std::fs::read_to_string(profile.0.join(SESSION_FILE)).unwrap();
     assert!(!saved.contains("neutral-fixture") && !saved.contains("example.test/one"));
+    // Defense in depth: a late renderer title cannot persist through save,
+    // disposal or recent-tab recovery while the document remains transient.
+    model.active_mut().title = "opaque-fixture-marker".into();
+    model.save(&profile.0).unwrap();
+    let saved = std::fs::read_to_string(profile.0.join(SESSION_FILE)).unwrap();
+    assert!(!saved.contains("opaque-fixture-marker"));
+    let mut copy = model.clone();
+    assert!(copy.close(id));
+    let reopened = copy.reopen().unwrap();
+    assert_eq!(copy.tab(reopened).unwrap().title, NEW_TAB_TITLE);
+    assert!(model.set_loaded(id, false));
+    assert_eq!(model.active().title, NEW_TAB_TITLE);
     assert!(model.apply_source(id, "https://example.test/two"));
     assert_eq!(model.active().transient_address, None);
     assert_eq!(model.active().url, "https://example.test/two");
+}
+
+#[test]
+fn new_prefs_roundtrip_and_legacy_migration() {
+    let profile = TempProfile::new();
+    fs::write(profile.0.join(SESSION_FILE), r#"{"version":1,"tabs":[{"url":"about:blank"},{"url":"https://example.org/"}],"active":1,"bookmarks":[],"prefs":{"ad_block_enabled":true,"check_updates_on_start":true}}"#).unwrap();
+    let mut m = Model::load(&profile.0);
+    assert_eq!(m.prefs.theme, ThemePalette::default());
+    assert_eq!(m.prefs.search_provider, SearchProvider::Yandex);
+    assert_eq!(m.active().url, "https://example.org/");
+    assert!(m.prefs.ad_block_enabled && m.prefs.check_updates_on_start);
+    m.prefs.search_provider =
+        SearchProvider::custom("https://example.org/search?q={query}&lang=ru").unwrap();
+    m.prefs.theme = ThemePalette::light();
+    m.save(&profile.0).unwrap();
+    let restored = Model::load(&profile.0);
+    assert_eq!(m.prefs, restored.prefs);
+    assert_eq!(restored.tabs[0].url, BLANK_URL);
+    assert_eq!(restored.active().url, "https://example.org/");
+    // Record-level recovery: malformed new fields do not lose any valid tab
+    // or existing option, and export never includes other preference fields.
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&fs::read(profile.0.join(SESSION_FILE)).unwrap()).unwrap();
+    value["prefs"]["search_provider"] = serde_json::json!({"custom":"file:///private?q={query}"});
+    value["prefs"]["theme"]["colors"]["text"] = serde_json::json!("transparent");
+    fs::write(
+        profile.0.join(SESSION_FILE),
+        serde_json::to_vec(&value).unwrap(),
+    )
+    .unwrap();
+    let repaired = Model::load(&profile.0);
+    assert_eq!(repaired.prefs.search_provider, SearchProvider::Yandex);
+    assert_eq!(repaired.prefs.theme, ThemePalette::default());
+    assert!(repaired.prefs.ad_block_enabled && repaired.prefs.check_updates_on_start);
+    assert_eq!(repaired.active().url, "https://example.org/");
+    assert_eq!(repaired.tabs.len(), 2);
+}
+#[test]
+fn standalone_theme_import_changes_only_appearance_on_success() {
+    let mut p = Preferences {
+        search_provider: SearchProvider::Google,
+        ad_block_enabled: true,
+        history_enabled: true,
+        ad_block_exceptions: vec!["example.org".into()],
+        check_updates_on_start: true,
+        ..Preferences::default()
+    };
+    let before = p.clone();
+    for invalid in [b"{}".as_slice(), b"{\"version\":1,\"history\":[]}"] {
+        assert!(p.import_theme_json(invalid).is_err());
+        assert_eq!(p, before);
+    }
+    let out = ThemePalette::light().export_json();
+    let json = String::from_utf8_lossy(&out);
+    for field in [
+        "search_provider",
+        "example.org",
+        "history",
+        "bookmarks",
+        "cookie",
+        "profile",
+        "session",
+        "ad_block",
+    ] {
+        assert!(!json.contains(field));
+    }
+    p.import_theme_json(&out).unwrap();
+    assert_eq!(
+        p,
+        Preferences {
+            theme: ThemePalette::light(),
+            ..before
+        }
+    );
 }

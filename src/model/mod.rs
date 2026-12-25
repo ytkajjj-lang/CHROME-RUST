@@ -4,12 +4,15 @@ use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+mod appearance;
 mod history;
 mod sanitize;
 mod storage;
 #[cfg(test)]
 mod tests;
 
+pub use crate::navigation::{SearchError, SearchProvider};
+pub use appearance::{MAX_THEME_BYTES, Rgb, ThemeColor, ThemeColors, ThemeError, ThemePalette};
 pub use history::{HISTORY_FILE, HistoryEntry};
 use sanitize::{safe_persist_url, safe_title};
 pub use storage::{BACKUP_FILE, SESSION_FILE};
@@ -48,6 +51,14 @@ impl Tab {
             can_go_forward: false,
         }
     }
+
+    fn persistent_title(&self, url: &str) -> String {
+        if self.transient_address.is_some() {
+            NEW_TAB_TITLE.to_owned()
+        } else {
+            safe_title(&self.title, &self.url, url)
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,6 +82,18 @@ pub struct Preferences {
     pub ad_block_exceptions: Vec<String>,
     pub history_enabled: bool,
     pub check_updates_on_start: bool,
+    pub search_provider: SearchProvider,
+    pub theme: ThemePalette,
+}
+
+impl Preferences {
+    /// Validate the complete standalone theme before changing any preference.
+    /// Saving the profile still uses the existing atomic session write path.
+    pub fn import_theme_json(&mut self, bytes: &[u8]) -> Result<(), ThemeError> {
+        let palette = ThemePalette::import_json(bytes)?;
+        self.theme = palette;
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -188,7 +211,7 @@ impl Model {
         };
         let tab = self.tabs.remove(index);
         if let Some(url) = safe_persist_url(&tab.url) {
-            let title = safe_title(&tab.title, &tab.url, &url);
+            let title = tab.persistent_title(&url);
             self.closed.push_back((index, SavedTab { url, title }));
             if self.closed.len() > MAX_CLOSED {
                 self.closed.pop_front();
@@ -279,8 +302,8 @@ impl Model {
             tab.can_go_back = false;
             tab.can_go_forward = false;
         }
-        if !loaded {
-            tab.transient_address = None;
+        if !loaded && tab.transient_address.take().is_some() {
+            tab.title = NEW_TAB_TITLE.to_owned();
         }
         tab.loaded = loaded;
         true

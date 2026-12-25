@@ -1,5 +1,5 @@
-//! Portable release selection and checksum/redirect policy. Tests inject responses.
-use super::{Architecture, UpdateError, UpdateInfo};
+//! Bounded public beta channel and exact release checksum/redirect policy.
+use super::{Platform, UpdateError, UpdateInfo};
 use serde::Deserialize;
 use std::fmt;
 use std::time::{Duration, Instant};
@@ -9,15 +9,16 @@ use url::Url;
 #[path = "tests.rs"]
 mod tests;
 
-pub(super) const API: &str =
-    "https://api.github.com/repos/ytkajjj-lang/CHROME-RUST/releases?per_page=10";
+const CHANNEL: &str =
+    "https://raw.githubusercontent.com/ytkajjj-lang/CHROME-RUST/main/release-channel.json";
+const TAG_API: &str = "https://api.github.com/repos/ytkajjj-lang/CHROME-RUST/releases/tags/";
 pub(super) const RELEASE_ROOT: &str = "https://github.com/ytkajjj-lang/CHROME-RUST/releases";
 pub(super) const CDN_HOST: &str = "release-assets.githubusercontent.com";
 const MAX_METADATA: usize = 2 * 1024 * 1024;
 const MAX_SIDECAR: usize = 1024;
-const MAX_RELEASES: usize = 10;
+const MAX_CHANNEL: usize = 16 * 1024;
 const MAX_ASSETS: usize = 128;
-const MAX_INSTALLER_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_PACKAGE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 2;
 pub(super) const MAX_LOCATION: usize = 8192;
 const TIME_BUDGET: Duration = Duration::from_secs(20);
@@ -66,6 +67,40 @@ impl fmt::Display for BetaVersion {
     }
 }
 
+// These types deliberately reject unknown/duplicate fields. There is one channel
+// pointer, not a mutable rolling tag or an unbounded list of recent releases.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Channel {
+    schema: u32,
+    version: String,
+    platforms: PlatformPackages,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+struct PlatformPackages {
+    windows_x64: Option<Package>,
+    windows_x86: Option<Package>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Package {
+    primary: PublishedAsset,
+    primary_checksum: PublishedAsset,
+    portable: PublishedAsset,
+    portable_checksum: PublishedAsset,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PublishedAsset {
+    name: String,
+    size: u64,
+    sha256: String,
+}
+
 #[derive(Deserialize)]
 struct Release {
     tag_name: String,
@@ -86,7 +121,7 @@ struct Candidate {
     update: UpdateInfo,
     sidecar_url: String,
     sidecar_size: usize,
-    sidecar_digest: Option<String>,
+    sidecar_digest: String,
 }
 
 fn parse_sha256(raw: &str) -> Option<String> {
@@ -100,106 +135,134 @@ fn hex_digest(raw: &str) -> Option<String> {
 fn asset_url(version: BetaVersion, name: &str) -> String {
     format!("{RELEASE_ROOT}/download/v{version}/{name}")
 }
-fn unique_asset(
-    assets: &[Asset],
-    matches: impl Fn(&Asset) -> bool,
-) -> Result<Option<&Asset>, UpdateError> {
-    let mut found = assets.iter().filter(|asset| matches(asset));
-    let first = found.next();
+fn api_url(version: BetaVersion) -> String {
+    format!("{TAG_API}v{version}")
+}
+fn unique_asset<'a>(assets: &'a [Asset], name: &str) -> Result<&'a Asset, UpdateError> {
+    let mut found = assets.iter().filter(|asset| asset.name == name);
+    let first = found.next().ok_or(UpdateError::Integrity)?;
     if found.next().is_some() {
         return Err(UpdateError::AmbiguousRelease);
     }
     Ok(first)
 }
+
+impl PlatformPackages {
+    fn entries(&self) -> impl Iterator<Item = (&Package, &'static str)> {
+        [
+            (self.windows_x64.as_ref(), "x64"),
+            (self.windows_x86.as_ref(), "x86"),
+        ]
+        .into_iter()
+        .filter_map(|(package, arch)| package.map(|p| (p, arch)))
+    }
+    fn for_platform(&self, platform: Platform) -> Result<&Package, UpdateError> {
+        match platform {
+            Platform::WindowsX64 => self.windows_x64.as_ref(),
+            Platform::WindowsX86 => self.windows_x86.as_ref(),
+            Platform::LinuxX64 => return Err(UpdateError::UnsupportedPlatform),
+        }
+        .ok_or(UpdateError::IncompatibleRelease)
+    }
+}
+impl Package {
+    fn assets(&self) -> [&PublishedAsset; 4] {
+        [
+            &self.primary,
+            &self.primary_checksum,
+            &self.portable,
+            &self.portable_checksum,
+        ]
+    }
+    fn valid(&self, version: BetaVersion, arch: &str) -> bool {
+        let expected = [
+            (
+                format!("Chrome-Rust-CEF-{version}-Setup-{arch}.exe"),
+                MAX_PACKAGE_BYTES,
+            ),
+            (format!("SHA256-Setup-{arch}.txt"), MAX_SIDECAR as u64),
+            (
+                format!("Chrome-Rust-CEF-{version}-windows-{arch}.zip"),
+                MAX_PACKAGE_BYTES,
+            ),
+            (format!("SHA256SUMS-{arch}.txt"), MAX_SIDECAR as u64),
+        ];
+        self.assets()
+            .into_iter()
+            .zip(expected)
+            .all(|(asset, (name, cap))| {
+                asset.name == name
+                    && asset.size != 0
+                    && asset.size <= cap
+                    && hex_digest(&asset.sha256).as_deref() == Some(asset.sha256.as_str())
+            })
+    }
+}
+fn parse_channel(bytes: &[u8]) -> Result<(BetaVersion, Channel), UpdateError> {
+    if bytes.len() > MAX_CHANNEL {
+        return Err(UpdateError::ResponseTooLarge);
+    }
+    let channel: Channel =
+        serde_json::from_slice(bytes).map_err(|_| UpdateError::InvalidMetadata)?;
+    let version = BetaVersion::parse(&channel.version).ok_or(UpdateError::InvalidMetadata)?;
+    if channel.schema != 1
+        || channel.platforms.entries().count() == 0
+        || !channel
+            .platforms
+            .entries()
+            .all(|(p, arch)| p.valid(version, arch))
+    {
+        return Err(UpdateError::InvalidMetadata);
+    }
+    Ok((version, channel))
+}
 fn select_candidate(
     bytes: &[u8],
-    current: BetaVersion,
-    arch: Architecture,
-) -> Result<Option<Candidate>, UpdateError> {
+    version: BetaVersion,
+    channel: &Channel,
+    platform: Platform,
+) -> Result<Candidate, UpdateError> {
     if bytes.len() > MAX_METADATA {
         return Err(UpdateError::ResponseTooLarge);
     }
-    let releases: Vec<Release> =
+    let release: Release =
         serde_json::from_slice(bytes).map_err(|_| UpdateError::InvalidMetadata)?;
-    if releases.len() > MAX_RELEASES || releases.iter().any(|r| r.assets.len() > MAX_ASSETS) {
+    let release_url = format!("{RELEASE_ROOT}/tag/v{version}");
+    if release.draft
+        || !release.prerelease
+        || release.tag_name != format!("v{version}")
+        || release.html_url != release_url
+        || release.assets.len() > MAX_ASSETS
+    {
         return Err(UpdateError::InvalidMetadata);
     }
-    let mut candidates = Vec::new();
-    for release in releases {
-        if release.draft || !release.prerelease {
-            continue;
+    // Every advertised platform must match the API at this exact tag; never
+    // fall back to another tag/arch or treat malformed/stale data as up-to-date.
+    for (package, _) in channel.platforms.entries() {
+        for pinned in package.assets() {
+            let actual = unique_asset(&release.assets, &pinned.name)?;
+            if actual.browser_download_url != asset_url(version, &pinned.name)
+                || actual.state != "uploaded"
+                || actual.size != pinned.size
+                || actual.digest.as_deref().and_then(parse_sha256).as_deref()
+                    != Some(pinned.sha256.as_str())
+            {
+                return Err(UpdateError::Integrity);
+            }
         }
-        let Some(version) = release
-            .tag_name
-            .strip_prefix('v')
-            .and_then(BetaVersion::parse)
-        else {
-            continue;
-        };
-        if version <= current {
-            continue;
-        }
-        let release_url = format!("{RELEASE_ROOT}/tag/v{version}");
-        if release.html_url != release_url || release.tag_name != format!("v{version}") {
-            return Err(UpdateError::InvalidMetadata);
-        }
-        if candidates.iter().any(|(v, _)| *v == version) {
-            return Err(UpdateError::AmbiguousRelease);
-        }
-        candidates.push((version, release));
     }
-    candidates.sort_by_key(|(version, _)| std::cmp::Reverse(*version));
-    for (version, release) in candidates {
-        let name = format!("Chrome-Rust-CEF-{version}-Setup-{}.exe", arch.suffix());
-        // Missing architecture does not make another otherwise valid beta an error.
-        let Some(exe) = unique_asset(&release.assets, |asset| asset.name == name)? else {
-            continue;
-        };
-        if exe.browser_download_url != asset_url(version, &name)
-            || exe.state != "uploaded"
-            || exe.size == 0
-            || exe.size > MAX_INSTALLER_BYTES
-        {
-            return Err(UpdateError::Integrity);
-        }
-        let sha256 = exe
-            .digest
-            .as_deref()
-            .and_then(parse_sha256)
-            .ok_or(UpdateError::Integrity)?;
-        let sidecar = unique_asset(&release.assets, |asset| match arch {
-            Architecture::X64 => matches!(
-                asset.name.as_str(),
-                "SHA256-Setup-x64.txt" | "SHA256-Setup.txt"
-            ),
-            Architecture::X86 => asset.name == "SHA256-Setup-x86.txt",
-        })?
-        .ok_or(UpdateError::Integrity)?;
-        if sidecar.browser_download_url != asset_url(version, &sidecar.name)
-            || sidecar.state != "uploaded"
-            || sidecar.size == 0
-            || sidecar.size > MAX_SIDECAR as u64
-        {
-            return Err(UpdateError::Integrity);
-        }
-        let sidecar_digest = sidecar
-            .digest
-            .as_deref()
-            .map(|hash| parse_sha256(hash).ok_or(UpdateError::Integrity))
-            .transpose()?;
-        return Ok(Some(Candidate {
-            update: UpdateInfo {
-                version: version.to_string(),
-                release_url: release.html_url,
-                asset_name: name,
-                sha256,
-            },
-            sidecar_url: sidecar.browser_download_url.clone(),
-            sidecar_size: sidecar.size as usize,
-            sidecar_digest,
-        }));
-    }
-    Ok(None)
+    let package = channel.platforms.for_platform(platform)?;
+    Ok(Candidate {
+        update: UpdateInfo {
+            version: version.to_string(),
+            release_url,
+            asset_name: package.primary.name.clone(),
+            sha256: package.primary.sha256.clone(),
+        },
+        sidecar_url: asset_url(version, &package.primary_checksum.name),
+        sidecar_size: package.primary_checksum.size as usize,
+        sidecar_digest: package.primary_checksum.sha256.clone(),
+    })
 }
 
 fn validate_sidecar(
@@ -210,9 +273,7 @@ fn validate_sidecar(
     if bytes.len() != candidate.sidecar_size || bytes.len() > MAX_SIDECAR || !bytes.is_ascii() {
         return Err(UpdateError::Integrity);
     }
-    if let Some(expected) = &candidate.sidecar_digest
-        && sha256(bytes)? != *expected
-    {
+    if sha256(bytes)? != candidate.sidecar_digest {
         return Err(UpdateError::Integrity);
     }
     let line = std::str::from_utf8(bytes).map_err(|_| UpdateError::Integrity)?;
@@ -269,7 +330,19 @@ pub(super) fn validated_request_url(raw: &str, kind: RequestKind) -> Result<Url,
         return Err(UpdateError::UnsafeRedirect);
     }
     match kind {
-        RequestKind::Metadata if raw == API => {}
+        RequestKind::Channel if raw == CHANNEL => {}
+        RequestKind::Release if url.host_str() == Some("api.github.com") => {
+            let Some(version) = raw
+                .strip_prefix(TAG_API)
+                .and_then(|tag| tag.strip_prefix('v'))
+                .and_then(BetaVersion::parse)
+            else {
+                return Err(UpdateError::UnsafeRedirect);
+            };
+            if raw != api_url(version) {
+                return Err(UpdateError::UnsafeRedirect);
+            }
+        }
         RequestKind::Sidecar if url.host_str() == Some(CDN_HOST) => {
             redirect_target(raw)?;
         }
@@ -293,10 +366,8 @@ pub(super) fn validated_request_url(raw: &str, kind: RequestKind) -> Result<Url,
                 .strip_prefix('v')
                 .and_then(BetaVersion::parse)
                 .ok_or(UpdateError::UnsafeRedirect)?;
-            if !matches!(
-                *name,
-                "SHA256-Setup.txt" | "SHA256-Setup-x64.txt" | "SHA256-Setup-x86.txt"
-            ) || raw != asset_url(version, name)
+            if !matches!(*name, "SHA256-Setup-x64.txt" | "SHA256-Setup-x86.txt")
+                || raw != asset_url(version, name)
             {
                 return Err(UpdateError::UnsafeRedirect);
             }
@@ -308,7 +379,8 @@ pub(super) fn validated_request_url(raw: &str, kind: RequestKind) -> Result<Url,
 
 #[derive(Clone, Copy)]
 pub(super) enum RequestKind {
-    Metadata,
+    Channel,
+    Release,
     Sidecar,
 }
 pub(super) struct Response {
@@ -326,24 +398,62 @@ pub(super) trait Transport {
     ) -> Result<Response, UpdateError>;
     fn sha256(&self, bytes: &[u8]) -> Result<String, UpdateError>;
 }
+fn get_checked_metadata(
+    transport: &impl Transport,
+    url: &str,
+    kind: RequestKind,
+    limit: usize,
+    deadline: Instant,
+) -> Result<Vec<u8>, UpdateError> {
+    if Instant::now() >= deadline {
+        return Err(UpdateError::Timeout);
+    }
+    validated_request_url(url, kind)?;
+    let response = transport.get(url, kind, limit, deadline)?;
+    if Instant::now() >= deadline {
+        return Err(UpdateError::Timeout);
+    }
+    match response.status {
+        200 => Ok(response.body),
+        300..=399 => Err(UpdateError::UnsafeRedirect),
+        code => Err(UpdateError::HttpStatus(code)),
+    }
+}
+
 pub(super) fn check_with(
     transport: &impl Transport,
     current_version: &str,
-    arch: Architecture,
+    platform: Platform,
 ) -> Result<Option<UpdateInfo>, UpdateError> {
+    if platform == Platform::LinuxX64 {
+        // Do not suggest a Windows package on Linux. No published/verified
+        // Linux bundle or supported update transport is part of this channel.
+        return Err(UpdateError::UnsupportedPlatform);
+    }
     let current = BetaVersion::parse(current_version).ok_or(UpdateError::InvalidCurrentVersion)?;
     let deadline = Instant::now() + TIME_BUDGET;
-    validated_request_url(API, RequestKind::Metadata)?;
-    let metadata = transport.get(API, RequestKind::Metadata, MAX_METADATA, deadline)?;
-    if (300..400).contains(&metadata.status) {
-        return Err(UpdateError::UnsafeRedirect);
+    let bytes = get_checked_metadata(
+        transport,
+        CHANNEL,
+        RequestKind::Channel,
+        MAX_CHANNEL,
+        deadline,
+    )?;
+    let (version, channel) = parse_channel(&bytes)?;
+    if version < current {
+        return Err(UpdateError::StaleChannel);
     }
-    if metadata.status != 200 {
-        return Err(UpdateError::HttpStatus(metadata.status));
-    }
-    let Some(candidate) = select_candidate(&metadata.body, current, arch)? else {
-        return Ok(None);
-    };
+    channel.platforms.for_platform(platform)?;
+    // Confirm the exact published tag rather than relying on a page of recent
+    // GitHub releases (a prerelease cannot be GitHub's "latest" stable release).
+    let metadata = get_checked_metadata(
+        transport,
+        &api_url(version),
+        RequestKind::Release,
+        MAX_METADATA,
+        deadline,
+    )?;
+    let candidate = select_candidate(&metadata, version, &channel, platform)?;
     let mut url = candidate.sidecar_url.clone();
     for redirect in 0..=MAX_REDIRECTS {
         if Instant::now() >= deadline {
@@ -351,10 +461,13 @@ pub(super) fn check_with(
         }
         validated_request_url(&url, RequestKind::Sidecar)?;
         let response = transport.get(&url, RequestKind::Sidecar, MAX_SIDECAR, deadline)?;
+        if Instant::now() >= deadline {
+            return Err(UpdateError::Timeout);
+        }
         match response.status {
             200 => {
                 validate_sidecar(&candidate, &response.body, |bytes| transport.sha256(bytes))?;
-                return Ok(Some(candidate.update));
+                return Ok((version > current).then_some(candidate.update));
             }
             301 | 302 | 303 | 307 | 308 if redirect < MAX_REDIRECTS => {
                 url = redirect_target(

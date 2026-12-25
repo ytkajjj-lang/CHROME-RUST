@@ -1,11 +1,13 @@
 //! Windowed browser creation and live native tab operations. Media stays with
 //! Chromium: hide the container, never suspend or capture playback.
-use super::client::TabClient;
+use super::TabClient;
+use super::diagnostics;
 use super::navigation::allowed_address;
 use super::state::{BrowserSlot, EventQueue, TabKey, UiState, insert_ui_state, remove_ui_state};
 use crate::app_types::CommandQueue;
 use crate::blocker::Blocker;
 use crate::downloads::DownloadManager;
+use crate::lifecycle::CommitProof;
 use crate::navigation::home;
 use cef::*;
 use std::cell::RefCell;
@@ -13,12 +15,14 @@ use std::rc::Rc;
 use std::sync::{Arc, RwLock};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GA_ROOT, GetAncestor, IsWindow, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
-    ShowWindow,
+    GA_ROOT, GetAncestor, GetParent, GetWindowRect, IsWindow, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE,
+    SWP_NOZORDER, SetWindowPos, ShowWindow,
 };
 
 pub struct View {
     browser: BrowserSlot,
+    commit: Rc<RefCell<CommitProof>>,
+    homes: Rc<RefCell<home::HomeHistory>>,
     browser_id: i32,
     container: HWND,
     child: HWND,
@@ -26,12 +30,16 @@ pub struct View {
 impl View {
     pub(super) fn from_created(
         browser: BrowserSlot,
+        commit: Rc<RefCell<CommitProof>>,
+        homes: Rc<RefCell<home::HomeHistory>>,
         browser_id: i32,
         container: HWND,
         child: HWND,
     ) -> Self {
         Self {
             browser,
+            commit,
+            homes,
             browser_id,
             container,
             child,
@@ -46,12 +54,15 @@ impl View {
     pub fn browser_id(&self) -> i32 {
         self.browser_id
     }
+    pub fn child_hwnd(&self) -> HWND {
+        self.child
+    }
     pub fn current_url(&self) -> Option<String> {
         let frame = self.live().ok()?.main_frame()?;
         let url = CefString::from(&frame.url()).to_string();
-        (!url.is_empty()).then(|| home::model_url(&url).to_owned())
+        (!url.is_empty()).then(|| self.homes.borrow().model_url(&url).to_owned())
     }
-    pub fn navigate(&self, url: &str) -> Result<(), String> {
+    pub fn navigate(&self, url: &str, prefs: &crate::model::Preferences) -> Result<(), String> {
         if !allowed_address(url) {
             return Err("Схема адреса не разрешена.".to_string());
         }
@@ -59,12 +70,15 @@ impl View {
         let frame = browser
             .main_frame()
             .ok_or_else(|| "Страница ещё не готова.".to_string())?;
-        frame.load_url(Some(&CefString::from(home::engine_url(url))));
+        self.commit.borrow_mut().reset_for_transition();
+        let target = self.homes.borrow_mut().engine_url_with(url, prefs);
+        frame.load_url(Some(&CefString::from(target.as_str())));
         Ok(())
     }
     pub fn go_back(&self) -> Result<(), String> {
         let browser = self.live()?;
         if browser.can_go_back() != 0 {
+            self.commit.borrow_mut().reset_for_transition();
             browser.go_back();
         }
         Ok(())
@@ -72,12 +86,46 @@ impl View {
     pub fn go_forward(&self) -> Result<(), String> {
         let browser = self.live()?;
         if browser.can_go_forward() != 0 {
+            self.commit.borrow_mut().reset_for_transition();
             browser.go_forward();
         }
         Ok(())
     }
     pub fn reload(&self) -> Result<(), String> {
-        self.live()?.reload();
+        let browser = self.live()?;
+        self.commit.borrow_mut().reset_for_transition();
+        browser.reload();
+        Ok(())
+    }
+    /// A read-only snapshot of this exact confirmed page, not of edited input.
+    /// Unknown is represented by None; do not keep displaying an older result.
+    pub fn page_security(&self, expected_url: &str) -> Option<String> {
+        if currently_on(ThreadId::UI) == 0 {
+            return None;
+        }
+        let browser = self.live().ok()?;
+        if browser.identifier() != self.browser_id {
+            return None;
+        }
+        diagnostics::page_security(&browser, &self.commit, expected_url)
+    }
+    /// Only call in response to an explicit native user action on the active tab.
+    /// CEF owns the separate local inspector window (no remote debugging).
+    pub fn open_devtools(&self) -> Result<(), String> {
+        if currently_on(ThreadId::UI) == 0 {
+            return Err("CEF UI ещё не готов.".to_owned());
+        }
+        let browser = self.live()?;
+        let host = browser
+            .host()
+            .filter(|h| h.is_ready_to_be_closed() == 0)
+            .ok_or_else(|| "Вкладка уже закрывается.".to_owned())?;
+        if browser.identifier() != self.browser_id {
+            return Err("Вкладка уже изменена.".to_owned());
+        }
+        // Same engine-owned inspector creation as upstream cefclient. No
+        // custom URL, process launch, script injection or debugger transport.
+        host.show_dev_tools(None, None, None, None);
         Ok(())
     }
     pub fn focus(&self) -> Result<(), String> {
@@ -101,6 +149,25 @@ impl View {
         self.live()?;
         let width = (rect.right - rect.left).max(0);
         let height = (rect.bottom - rect.top).max(0);
+        if unsafe { GetParent(self.child) }.ok() != Some(self.container) {
+            return Err("Окно CEF не принадлежит контейнеру вкладки.".to_owned());
+        }
+        // The native engine can resize its HWND independently (for example on a
+        // DPI transition). Cache only successful requests and validate a cached
+        // hit against actual native geometry before skipping the operation.
+        {
+            let mut child = RECT::default();
+            let mut container = RECT::default();
+            if unsafe { GetWindowRect(self.child, &mut child) }.is_ok()
+                && unsafe { GetWindowRect(self.container, &mut container) }.is_ok()
+                && child.left - container.left == rect.left
+                && child.top - container.top == rect.top
+                && child.right - child.left == width
+                && child.bottom - child.top == height
+            {
+                return Ok(());
+            }
+        }
         unsafe {
             SetWindowPos(
                 self.child,
@@ -112,14 +179,7 @@ impl View {
                 SWP_NOACTIVATE | SWP_NOZORDER,
             )
         }
-        .map_err(|e| e.to_string())
-    }
-    pub fn notify_parent_position_changed(&self) -> Result<(), String> {
-        let host = self
-            .live()?
-            .host()
-            .ok_or_else(|| "Окно вкладки закрыто.".to_string())?;
-        host.notify_move_or_resize_started();
+        .map_err(|e| e.to_string())?;
         Ok(())
     }
     pub fn exit_fullscreen(&self) -> Result<(), String> {
@@ -167,11 +227,6 @@ impl View {
             DestroyWindow(self.container).map_err(|e| e.to_string())
         }
     }
-    pub fn is_audible(&self) -> Option<bool> {
-        // CEF's audio capture handler would redirect audio playback; it is
-        // not an audible-status probe. Unknown is conservative, not silence.
-        None
-    }
 }
 
 // This method must run on CEF's already-initialized browser UI thread. The
@@ -183,6 +238,7 @@ pub fn create_view(
     id: u64,
     generation: u64,
     initial_url: &str,
+    prefs: &crate::model::Preferences,
     events: EventQueue,
     commands: CommandQueue,
     downloads: DownloadManager,
@@ -206,6 +262,8 @@ pub fn create_view(
         generation,
         container: hwnd.0 as usize,
     };
+    let homes = Rc::new(RefCell::new(home::HomeHistory::default()));
+    let target = homes.borrow_mut().engine_url_with(initial_url, prefs);
     let state = UiState {
         root,
         container: hwnd,
@@ -214,6 +272,7 @@ pub fn create_view(
         browser: Rc::new(RefCell::new(None)),
         load_outcome: Rc::new(RefCell::new(None)),
         commit: Rc::new(RefCell::new(Default::default())),
+        homes,
         pending_dialog: Rc::new(RefCell::new(None)),
         downloads,
     };
@@ -221,7 +280,7 @@ pub fn create_view(
     if !added {
         return Err("Повторное создание вкладки.".to_string());
     }
-    let page = Arc::new(RwLock::new(initial_url.to_string()));
+    let page = Arc::new(RwLock::new(crate::navigation::host_of(initial_url)));
     let mut client = TabClient::new(key, blocker, page);
     let bounds = Rect {
         x: rect.left,
@@ -237,7 +296,7 @@ pub fn create_view(
     let accepted = browser_host_create_browser(
         Some(&window),
         Some(&mut client),
-        Some(&CefString::from(home::engine_url(initial_url))),
+        Some(&CefString::from(target.as_str())),
         Some(&BrowserSettings::default()),
         None,
         None,

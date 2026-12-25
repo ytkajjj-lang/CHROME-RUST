@@ -2,22 +2,165 @@
 use super::*;
 
 impl State {
-    pub(super) fn place(&self, h: Handle, x: i32, y: i32, width: i32, height: i32, visible: bool) {
+    pub(super) fn forget_placement(&self, h: Handle) {
+        self.placement_epoch
+            .set(self.placement_epoch.get().wrapping_add(1));
+        self.placements.borrow_mut().remove(&h);
+    }
+    pub(super) fn invalidate_placements(&self) {
+        self.placement_epoch
+            .set(self.placement_epoch.get().wrapping_add(1));
+        self.placements.borrow_mut().clear();
+        self.painted_layout.set(None);
+    }
+    /// A native child is changed only when its requested geometry/visibility
+    /// differs from the last successful operation. Do not retain a RefCell
+    /// borrow across SetWindowPos: it may synchronously dispatch messages.
+    pub(super) fn apply_placement(&self, h: Handle, requested: layout::ChildPlacement) {
         if h.is_null() {
             return;
         }
-        unsafe {
-            if visible && width > 0 && height > 0 {
-                MoveWindow(h, x, y, width, height, 1);
-                ShowWindow(h, SW_SHOWNOACTIVATE);
-            } else {
+        let old = self
+            .placements
+            .borrow()
+            .get(&h)
+            .copied()
+            .unwrap_or_default();
+        let Some(change) = old.plan(requested) else {
+            return;
+        };
+        self.forget_placement(h);
+        let epoch = self.placement_epoch.get();
+        let r = change.rect.unwrap_or_default();
+        let flags = match change.visible {
+            Some(true) => SWP_SHOWWINDOW,
+            Some(false) => {
                 self.clear_hover(h);
-                ShowWindow(h, SW_HIDE);
+                SWP_HIDEWINDOW | SWP_NOSIZE | SWP_NOMOVE
             }
+            None => 0,
+        };
+        // clear_hover can call Win32 synchronously. A destruction or placement
+        // in that nested call invalidates the previously selected HWND/state.
+        if self.placement_epoch.get() != epoch {
+            return;
+        }
+        let placed = unsafe {
+            SetWindowPos(
+                h,
+                NULL,
+                r.x,
+                r.y,
+                r.w,
+                r.h,
+                SWP_NOZORDER | SWP_NOACTIVATE | flags,
+            )
+        } != 0;
+        // A reentrant native destruction, DPI change or second placement may
+        // have invalidated this operation; leave it unknown for the next layout.
+        if placed && self.placement_epoch.get() == epoch {
+            self.placements.borrow_mut().insert(h, requested);
+        } else {
+            self.placements.borrow_mut().remove(&h);
         }
     }
+    pub(super) fn place(&self, h: Handle, x: i32, y: i32, width: i32, height: i32, visible: bool) {
+        let r = layout::BoxPx {
+            x,
+            y,
+            w: width,
+            h: height,
+        };
+        self.place_box(h, r, visible);
+    }
     pub(super) fn place_box(&self, h: Handle, r: layout::BoxPx, visible: bool) {
-        self.place(h, r.x, r.y, r.w, r.h, visible && r.usable());
+        self.apply_placement(
+            h,
+            if visible && r.usable() {
+                layout::ChildPlacement::Shown(r)
+            } else {
+                layout::ChildPlacement::Hidden
+            },
+        );
+    }
+    fn chrome_background(&self, geometry: layout::ChromeLayout) {
+        let desired = Some((geometry, self.dpi.get()));
+        if self.painted_layout.get() != desired
+            && unsafe { InvalidateRect(self.hwnd.get(), ptr::null(), 1) } != 0
+        {
+            self.painted_layout.set(desired);
+        }
+    }
+    // WM_SIZE for a verified native tab container also occurs inside Win32's
+    // interactive sizing loop. Resize only its previously bound child with
+    // native geometry calls; never pump CEF recursively or show a hidden tab.
+    pub(super) fn resize_engine_child(&self, parent: Handle) -> bool {
+        let child = self.engine_children.borrow().get(&parent).copied();
+        let Some(child) = child else {
+            return false;
+        };
+        if unsafe { IsWindow(parent) == 0 || IsWindow(child) == 0 || GetParent(child) != parent } {
+            return false;
+        }
+        let target = rect(parent);
+        if target.right <= 0 || target.bottom <= 0 {
+            return false;
+        }
+        // CEF may have already sized the widget; avoid a redundant native write.
+        use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+        let mut a = RECT::default();
+        let mut b = RECT::default();
+        if unsafe { GetWindowRect(HWND(parent), &mut a) }.is_ok()
+            && unsafe { GetWindowRect(HWND(child), &mut b) }.is_ok()
+            && b.left == a.left
+            && b.top == a.top
+            && b.right - b.left == target.right
+            && b.bottom - b.top == target.bottom
+        {
+            return true;
+        }
+
+        // Child positioning is local to the container; SetWindowPos with no
+        // activation/z-order/visibility changes preserves site focus and media.
+        unsafe {
+            SetWindowPos(
+                child,
+                NULL,
+                0,
+                0,
+                target.right,
+                target.bottom,
+                SWP_NOACTIVATE | SWP_NOZORDER,
+            ) != 0
+        }
+    }
+    pub(super) fn layout_active_surface(&self, viewport: layout::BoxPx) {
+        if !viewport.usable() {
+            return;
+        }
+        let Some(id) = self.active.get() else {
+            return;
+        };
+        let current = self.containers.borrow().get(&id).copied();
+        let Some(parent) = current else {
+            return;
+        };
+        let was_shown = match self.placements.borrow().get(&parent) {
+            Some(layout::ChildPlacement::Shown(_)) => true,
+            Some(layout::ChildPlacement::Hidden) => false,
+            // DPI invalidation discards geometry but not the container's actual
+            // visibility. Inspect only this registered child, never reveal a
+            // lazy window whose WS_VISIBLE bit was not set by the App.
+            None | Some(layout::ChildPlacement::Unknown) => unsafe {
+                IsWindow(parent) != 0
+                    && GetWindowLongPtrW(parent, GWL_STYLE) as u32 & WS_VISIBLE != 0
+            },
+        };
+        // Never reveal a creating/lazy tab. The normal App lifecycle remains
+        // sole authority to show it once OnAfterCreated is accepted.
+        if was_shown && self.engine_children.borrow().contains_key(&parent) {
+            self.apply_placement(parent, layout::ChildPlacement::Shown(viewport));
+        }
     }
     pub(super) fn geometry(&self) -> layout::ChromeLayout {
         let r = rect(self.hwnd.get());
@@ -39,7 +182,9 @@ impl State {
         }
     }
     pub(super) fn panel_rows_top(&self) -> i32 {
-        if self.panel.get() == Panel::Bookmarks {
+        if self.panel.get() == Panel::Settings {
+            self.settings_rows_top()
+        } else if self.panel.get() == Panel::Bookmarks {
             self.scale(74)
         } else {
             layout::panel_list_top(self.dpi.get(), self.panel.get() == Panel::History)
@@ -51,7 +196,8 @@ impl State {
         let full = self.full.get();
         let w = r.right.max(0);
         let h = r.bottom.max(0);
-        let layout = self.geometry();
+        let layout =
+            layout::chrome_layout(w, h, self.dpi.get(), full, self.panel.get() != Panel::None);
         let tabs: Vec<_> = self
             .tabs
             .borrow()
@@ -98,7 +244,14 @@ impl State {
             self.place_box(self.h(id), r, !full);
         }
         self.place_box(self.h(ID_STATUS), layout.status, !full);
-        let view = self.viewport();
+        let viewport = layout.viewport;
+        self.layout_active_surface(viewport);
+        let view = RECT {
+            left: viewport.x,
+            top: viewport.y,
+            right: viewport.x + viewport.w,
+            bottom: viewport.y + viewport.h,
+        };
         let panel_on = !full && self.panel.get() != Panel::None;
         let panel_w = w - view.right;
         let control_w = s(26).min((panel_w - s(12)).max(0) / 4);
@@ -195,9 +348,7 @@ impl State {
         let settings = panel_on && self.panel.get() == Panel::Settings;
         self.place_settings(settings, view);
         if settings {
-            unsafe {
-                InvalidateRect(self.hwnd.get(), ptr::null(), 1);
-            }
+            self.chrome_background(layout);
             return;
         }
         let rows: Vec<_> = self
@@ -251,9 +402,7 @@ impl State {
                 y += heights[index];
             }
         }
-        unsafe {
-            InvalidateRect(self.hwnd.get(), ptr::null(), 1);
-        }
+        self.chrome_background(layout);
     }
     pub(super) fn init(&self) -> Result<()> {
         let edit = self.create(ID_EDIT, "EDIT", "", WS_TABSTOP | ES_AUTOHSCROLL, None)?;

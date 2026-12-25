@@ -46,11 +46,13 @@ pub(super) const WS_CLIPSIBLINGS: u32 = 0x04000000;
 pub(super) const WS_POPUP: u32 = 0x80000000;
 pub(super) const BS_OWNERDRAW: u32 = 0x0b;
 pub(super) const ES_AUTOHSCROLL: u32 = 0x80;
+pub(super) const SWP_NOSIZE: u32 = 1;
+pub(super) const SWP_NOMOVE: u32 = 2;
+pub(super) const SWP_SHOWWINDOW: u32 = 0x40;
+pub(super) const SWP_HIDEWINDOW: u32 = 0x80;
 pub(super) const SWP_NOZORDER: u32 = 4;
 pub(super) const SWP_NOACTIVATE: u32 = 0x10;
 pub(super) const SWP_FRAMECHANGED: u32 = 0x20;
-pub(super) const SW_HIDE: i32 = 0;
-pub(super) const SW_SHOWNOACTIVATE: i32 = 4;
 pub(super) const SW_SHOW: i32 = 5;
 pub(super) const SW_RESTORE: i32 = 9;
 pub(super) const ODS_SELECTED: u32 = 1;
@@ -186,7 +188,6 @@ unsafe extern "system" {
     pub(super) fn ShowWindow(hwnd: Handle, how: i32) -> i32;
     pub(super) fn UpdateWindow(hwnd: Handle) -> i32;
     pub(super) fn GetClientRect(hwnd: Handle, rect: *mut RECT) -> i32;
-    pub(super) fn MoveWindow(hwnd: Handle, x: i32, y: i32, w: i32, h: i32, repaint: i32) -> i32;
     pub(super) fn SetWindowTextW(hwnd: Handle, text: *const u16) -> i32;
     pub(super) fn GetWindowTextLengthW(hwnd: Handle) -> i32;
     pub(super) fn GetWindowTextW(hwnd: Handle, text: *mut u16, max: i32) -> i32;
@@ -273,8 +274,6 @@ unsafe extern "system" {
     pub(super) fn SetDCBrushColor(dc: Handle, color: u32) -> u32;
     pub(super) fn SetDCPenColor(dc: Handle, color: u32) -> u32;
     pub(super) fn RoundRect(dc: Handle, l: i32, t: i32, r: i32, b: i32, ew: i32, eh: i32) -> i32;
-    pub(super) fn CreatePen(style: i32, width: i32, color: u32) -> Handle;
-    pub(super) fn Polyline(dc: Handle, points: *const Point, count: i32) -> i32;
 }
 
 pub(super) fn wide(s: &str) -> Vec<u16> {

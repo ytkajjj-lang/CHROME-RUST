@@ -10,11 +10,17 @@ param(
     [switch]$Security,
     [switch]$Downloads,
     [switch]$Media,
+    [switch]$LongPage,
+    [switch]$Privacy,
     [int]$StartupSeconds = 20
 )
 $ErrorActionPreference = 'Stop'
-if ($Manual -and ($Extended -or $SessionRestart -or $Downloads -or $Media -or $History -or $Settings -or $Security)) { throw '-Manual cannot be combined with automated control/restart checks.' }
+if ($Manual -and ($Extended -or $SessionRestart -or $Downloads -or $Media -or $History -or $Settings -or $Security -or $Privacy)) { throw '-Manual cannot be combined with automated control/restart checks.' }
 if (($History -and ($Extended -or $SessionRestart -or $Downloads -or $Media -or $Settings -or $Security)) -or ($Settings -and ($Extended -or $SessionRestart -or $Downloads -or $Media -or $Security)) -or ($Security -and ($Extended -or $SessionRestart -or $Downloads -or $Media -or $History -or $Settings))) { throw '-History, -Settings and -Security each require a pristine profile.' }
+if ($LongPage -and ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted')) { throw '-LongPage requires disposable hosted Windows CI.' }
+if ($LongPage -and ($Manual -or $Extended -or $SessionRestart -or $Downloads -or $Media -or $History -or $Settings -or $Security -or $Privacy)) { throw '-LongPage requires a pristine isolated profile.' }
+if ($Privacy -and ($Extended -or $SessionRestart -or $Downloads -or $Media -or $History -or $Settings -or $Security -or $LongPage)) { throw '-Privacy requires its own two isolated profiles.' }
+if ($Privacy -and ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted')) { throw '-Privacy requires disposable hosted Windows CI.' }
 if ($env:OS -ne 'Windows_NT') { throw 'Windows smoke requires Windows.' }
 $exePath = (Resolve-Path -LiteralPath $Exe).Path
 $bundle = Split-Path -Parent $exePath
@@ -49,10 +55,10 @@ function Read-PeMachine([string]$Path) {
 }
 
 $entries = @($bundleManifest.files.PSObject.Properties)
-if ($bundleManifest.app_version -eq '0.1.0-beta.4') {
+if ($bundleManifest.app_version -in @('0.1.0-beta.4','0.1.0-beta.5')) {
     $required += @('brand.ico','LICENSE-CEF-RS-MIT.txt')
     $expectedCount = if ($Architecture -eq 'x86') {238} else {239}
-    if ($entries.Count -ne $expectedCount) { throw 'Unexpected beta.4 runtime, brand icon and CEF-rs MIT license file count.' }
+    if ($entries.Count -ne $expectedCount) { throw 'Unexpected versioned runtime, brand icon and CEF-rs MIT license file count.' }
 }
 foreach ($name in $required) {
     if ($name -notin $entries.Name) { throw "Missing CEF manifest entry: $name" }
@@ -78,7 +84,7 @@ foreach ($image in @('chrome-rust.exe','chrome-rust.dll','libcef.dll','chrome_el
 }
 Write-Host "Verified CEF bundle: $($entries.Count) files; architecture=$Architecture, PE machine=0x$($expectedMachine.ToString('x4'))"
 
-$fixtureName = if ($Media) { 'media_fixture.py' } elseif ($Security) {'security_fixture.py'} else { 'fixture_server.py' }
+$fixtureName = if ($Media) { 'media_fixture.py' } elseif ($Security) {'security_fixture.py'} elseif ($LongPage) {'long_page_fixture.py'} elseif ($Privacy) {'privacy_fixture.py'} else { 'fixture_server.py' }
 $fixturePath = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot $fixtureName)).Path
 $pythonCommand = (Get-Command $Python -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 if ([string]::IsNullOrWhiteSpace($pythonCommand)) { throw 'Python application not found.' }
@@ -141,12 +147,17 @@ try {
     if ($Security) {
         & (Join-Path $PSScriptRoot 'security-controls.ps1') -Browser $browser -Manifest $manifest -RequestLog $log -ProfileDirectory $profile -DownloadDirectory $downloadDirectory -QaDirectory $qa -TimeoutSeconds 45
     }
+    if ($LongPage) {
+        & (Join-Path $PSScriptRoot 'long-page-controls.ps1') -Browser $browser -Manifest $manifest -RequestLog $log -QaDirectory $qa -TimeoutSeconds 45
+    }
     if ($SessionRestart) {
         & (Join-Path $PSScriptRoot 'session-restart.ps1') -Browser $browser -Manifest $manifest -RequestLog $log -ProfileDirectory $profile -DownloadDirectory $downloadDirectory -QaDirectory $qa -Exe $exePath -TimeoutSeconds 60
     } elseif ($History) {
         & (Join-Path $PSScriptRoot 'history-controls.ps1') -Browser $browser -Manifest $manifest -RequestLog $log -ProfileDirectory $profile -DownloadDirectory $downloadDirectory -QaDirectory $qa -Exe $exePath -TimeoutSeconds 60
     } elseif ($Settings) {
         & (Join-Path $PSScriptRoot 'settings-controls.ps1') -Browser $browser -Manifest $manifest -RequestLog $log -ProfileDirectory $profile -DownloadDirectory $downloadDirectory -QaDirectory $qa -Exe $exePath -TimeoutSeconds 90
+    } elseif ($Privacy) {
+        & (Join-Path $PSScriptRoot 'privacy-controls.ps1') -Browser $browser -Manifest $manifest -RequestLog $log -ProfileDirectory $profile -DownloadDirectory $downloadDirectory -QaDirectory $qa -Exe $exePath -TimeoutSeconds 60
     } elseif ($Manual) {
         Write-Host 'Run manual checklist in qa/README.md. Quit browser normally when done.'
         Read-Host 'Press Enter after manually closing browser'
@@ -188,5 +199,5 @@ try {
         $server.Refresh()
         if (!$server.HasExited) { Stop-Process -Id $server.Id -ErrorAction SilentlyContinue }
     }
-    Write-Host "QA result: $(if ($passed) { if ($SessionRestart) {'PASS session restart/exit'} elseif ($History) {'PASS history restart/exit'} elseif ($Settings) {'PASS settings restart/exit'} elseif ($Security) {'PASS inert security/exit'} elseif ($Media) {'PASS media/exit'} elseif ($Downloads) {'PASS downloads/exit'} elseif ($Extended) {'PASS extended/exit'} else {'PASS startup/exit only'} } else {'FAIL'}). Evidence: $qa"
+    Write-Host "QA result: $(if ($passed) { if ($SessionRestart) {'PASS session restart/exit'} elseif ($History) {'PASS history restart/exit'} elseif ($Settings) {'PASS settings restart/exit'} elseif ($Security) {'PASS inert security/exit'} elseif ($LongPage) {'PASS long page/exit'} elseif ($Privacy) {'PASS privacy callback/isolation/exit (see optional evidence)'} elseif ($Media) {'PASS media/exit'} elseif ($Downloads) {'PASS downloads/exit'} elseif ($Extended) {'PASS extended/exit'} else {'PASS startup/exit only'} } else {'FAIL'}). Evidence: $qa"
 }

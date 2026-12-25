@@ -14,26 +14,25 @@ use windows::{
     core::{Error, Result},
 };
 
-mod brand;
 mod chrome;
 mod controls;
-mod feedback;
 mod ffi;
-mod history;
 mod keyboard;
 mod layout;
 mod messages;
 mod paint;
 mod panels;
 mod settings;
-mod shortcuts;
 mod tabs;
 mod theme;
-mod visual;
 
+use crate::app_types::keymap as shortcuts;
+use crate::{
+    model::ThemePalette,
+    presentation::{self as visual, brand, feedback, history},
+};
 use ffi::*;
 use messages::{child_proc, container_proc, window_proc};
-use visual::{BACKGROUND, CONTROL, TEXT};
 
 const ID_EDIT: usize = 10;
 const ID_STATUS: usize = 11;
@@ -86,7 +85,6 @@ struct Control {
 struct TabControl {
     id: u64,
     title: String,
-    audible: bool,
     hwnd: Handle,
     close: Handle,
 }
@@ -103,10 +101,15 @@ struct State {
     controls: RefCell<BTreeMap<usize, Control>>,
     tabs: RefCell<Vec<TabControl>>,
     containers: RefCell<BTreeMap<u64, Handle>>,
+    engine_children: RefCell<BTreeMap<Handle, Handle>>,
     active: Cell<Option<u64>>,
+    placements: RefCell<BTreeMap<Handle, layout::ChildPlacement>>,
+    placement_epoch: Cell<u64>,
+    painted_layout: Cell<Option<(layout::ChromeLayout, u32)>>,
     panel_rows: RefCell<Vec<PanelRow>>,
     panel: Cell<Panel>,
     panel_offset: Cell<usize>,
+    settings_section: Cell<settings::SettingsSection>,
     bookmark_page: Cell<usize>,
     bookmark_entries: RefCell<Vec<(String, String)>>,
     full: Cell<bool>,
@@ -121,12 +124,20 @@ struct State {
     hover: Cell<Handle>,
     status_base: RefCell<String>,
     action_until: Cell<Option<Instant>>,
-    bg: Handle,
-    button_bg: Handle,
+    palette: Cell<ThemePalette>,
+    bg: Cell<Handle>,
+    button_bg: Cell<Handle>,
 }
 impl State {
     fn emit(&self, command: Command) {
-        self.queue.borrow_mut().push_back(command);
+        let mut queue = self.queue.borrow_mut();
+        // Resize carries no historical dimensions; only adjacent resizes can
+        // be merged. Never reorder a tab switch, close or other command.
+        if matches!(command, Command::Resize) && matches!(queue.back(), Some(Command::Resize)) {
+            return;
+        }
+        queue.push_back(command);
+        drop(queue);
         let hwnd = self.hwnd.get();
         if !hwnd.is_null() {
             unsafe {
@@ -179,6 +190,7 @@ impl Window {
                     return Err(error);
                 }
             }
+            let palette = ThemePalette::default();
             let mut state = Box::new(State {
                 hwnd: Cell::new(NULL),
                 instance,
@@ -186,10 +198,15 @@ impl Window {
                 controls: RefCell::new(BTreeMap::new()),
                 tabs: RefCell::new(Vec::new()),
                 containers: RefCell::new(BTreeMap::new()),
+                engine_children: RefCell::new(BTreeMap::new()),
                 active: Cell::new(None),
+                placements: RefCell::new(BTreeMap::new()),
+                placement_epoch: Cell::new(0),
+                painted_layout: Cell::new(None),
                 panel_rows: RefCell::new(Vec::new()),
                 panel: Cell::new(Panel::None),
                 panel_offset: Cell::new(0),
+                settings_section: Cell::new(settings::SettingsSection::default()),
                 bookmark_page: Cell::new(0),
                 bookmark_entries: RefCell::new(Vec::new()),
                 full: Cell::new(false),
@@ -204,8 +221,9 @@ impl Window {
                 hover: Cell::new(NULL),
                 status_base: RefCell::new("Готово".into()),
                 action_until: Cell::new(None),
-                bg: CreateSolidBrush(BACKGROUND),
-                button_bg: CreateSolidBrush(CONTROL),
+                palette: Cell::new(palette),
+                bg: Cell::new(CreateSolidBrush(palette.background().colorref())),
+                button_bg: Cell::new(CreateSolidBrush(palette.control().colorref())),
             });
             let window = CreateWindowExW(
                 0,
@@ -364,7 +382,7 @@ impl Window {
                     0,
                     0,
                     0,
-                    SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE | 1 | 2,
+                    SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE,
                 );
             }
         }
@@ -381,7 +399,11 @@ impl Drop for Window {
                     DestroyIcon(h);
                 }
             }
-            for h in [self.state.bg, self.state.button_bg, self.state.font.get()] {
+            for h in [
+                self.state.bg.get(),
+                self.state.button_bg.get(),
+                self.state.font.get(),
+            ] {
                 if !h.is_null() {
                     DeleteObject(h);
                 }

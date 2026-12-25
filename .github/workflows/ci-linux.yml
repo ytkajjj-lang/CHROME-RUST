@@ -1,0 +1,67 @@
+name: Linux x86_64 preview (native X11)
+on:
+  pull_request:
+  push:
+    branches: [main]
+    paths-ignore: ['.github/workflows/publish-beta*.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Set private SDK location
+        run: echo "CEF_PATH=$RUNNER_TEMP/chrome-rust-linux-cef" >> "$GITHUB_ENV"
+      - name: Native GUI test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth xdotool openssl libgtk-3-0t64 libnss3 libasound2t64 libgbm1 libxkbcommon0 libxss1 libatk-bridge2.0-0t64 libdrm2 fonts-dejavu-core
+      - name: Prepare pinned official SDK and Rust dependencies
+        run: |
+          python3 -B tools/linux_cef.py --cache "$CEF_PATH"
+          cargo fetch --locked --target x86_64-unknown-linux-gnu
+      - name: Compile real Linux ELF, not dox or cross-check
+        run: |
+          LD_LIBRARY_PATH="$CEF_PATH/158.0.7/cef_linux_x86_64" cargo test --offline --locked --release --features linux-desktop --bin chrome-rust-linux
+          cargo rustc --offline --locked --release --features linux-desktop --bin chrome-rust-linux -- -C 'link-arg=-Wl,-rpath,$ORIGIN'
+          python3 -B tools/linux_cef.py --cache "$CEF_PATH" --binary target/release/chrome-rust-linux --output "$RUNNER_TEMP/Chrome-Rust-Linux"
+      - name: Test installed package as a normal user without relaxing OS policy
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/Chrome-Rust-Linux"
+          # Some supported distro configurations disallow unprivileged userns.
+          # Only the verified official helper is granted its documented install
+          # mode inside the root-owned, non-user-writable application directory.
+          sudo install -d -o root -g root -m 755 /opt/chrome-rust-preview
+          sudo cp -a -- "$bundle/." /opt/chrome-rust-preview/
+          sudo chown -R root:root /opt/chrome-rust-preview
+          sudo chmod -R go-w /opt/chrome-rust-preview
+          sudo chmod 0755 /opt/chrome-rust-preview
+          echo "0d262a3fe217f151058f677017fe752e5ee6cfc78ef46f563e94df8a7e0f49e9  /opt/chrome-rust-preview/chrome-sandbox" | sha256sum --check --strict
+          if ! unshare -Ur true; then
+            sudo chmod 4755 /opt/chrome-rust-preview/chrome-sandbox
+          fi
+          xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' python3 -B qa/linux-smoke.py /opt/chrome-rust-preview/chrome-rust --evidence "$RUNNER_TEMP/linux-evidence"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-x86_64-preview-evidence
+          path: ${{ runner.temp }}/linux-evidence
+          if-no-files-found: warn
+      - name: Archive preview only after true runtime smoke
+        run: |
+          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/Chrome-Rust-CEF-0.1.0-beta.5-linux-x64-preview.tar.gz" Chrome-Rust-Linux
+          (cd "$RUNNER_TEMP" && sha256sum Chrome-Rust-CEF-0.1.0-beta.5-linux-x64-preview.tar.gz > SHA256SUMS-linux-x64.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Chrome-Rust-CEF-0.1.0-beta.5-linux-x64-preview
+          path: |
+            ${{ runner.temp }}/Chrome-Rust-CEF-0.1.0-beta.5-linux-x64-preview.tar.gz
+            ${{ runner.temp }}/SHA256SUMS-linux-x64.txt

@@ -194,3 +194,115 @@ fn bookmark_pages_reach_all_entries_and_clamp_after_removal() {
         assert_eq!(end, len);
     }
 }
+
+#[test]
+fn placement_plan_preserves_hide_show_resize_and_retry() {
+    use ChildPlacement::*;
+    let small = BoxPx {
+        x: 0,
+        y: 78,
+        w: 800,
+        h: 500,
+    };
+    let wide = BoxPx { w: 1280, ..small };
+    assert_eq!(
+        Unknown.plan(Hidden),
+        Some(ChildChange {
+            rect: None,
+            visible: Some(false)
+        })
+    );
+    assert_eq!(Hidden.plan(Hidden), None);
+    assert_eq!(
+        Hidden.plan(Shown(small)),
+        Some(ChildChange {
+            rect: Some(small),
+            visible: Some(true)
+        })
+    );
+    assert_eq!(Shown(small).plan(Shown(small)), None);
+    assert_eq!(
+        Shown(small).plan(Shown(wide)),
+        Some(ChildChange {
+            rect: Some(wide),
+            visible: None
+        })
+    );
+    assert_eq!(
+        Shown(wide).plan(Hidden),
+        Some(ChildChange {
+            rect: None,
+            visible: Some(false)
+        })
+    );
+    // New HWND / failed operation / DPI transition starts unknown and must
+    // retry even when the previous generation requested identical dimensions.
+    assert_eq!(Unknown.plan(Shown(small)), Hidden.plan(Shown(small)));
+}
+
+#[test]
+fn actual_placement_planner_suppresses_redundant_native_writes() {
+    use ChildPlacement::*;
+    // 30 loaded native tab containers. Only the exact active one is visible.
+    // Seed them as after successful construction and first layout. Count *plans*,
+    // not Windows time or FPS. Hidden sibling rectangles remain deliberately unknown.
+    let initial = BoxPx {
+        x: 0,
+        y: 78,
+        w: 800,
+        h: 500,
+    };
+    let mut placements = [Hidden; 30];
+    placements[0] = Shown(initial);
+    let mut plans = 0;
+    for _ in 0..120 {
+        for (i, state) in placements.iter_mut().enumerate() {
+            let desired = if i == 0 { Shown(initial) } else { Hidden };
+            if state.plan(desired).is_some() {
+                plans += 1;
+                *state = desired;
+            }
+        }
+    }
+    assert_eq!(plans, 0); // previous path issued 120*(29 + 1 + 1) native parent writes
+    // 120 distinct active dimensions: only 120 position writes; no hide/show.
+    for step in 1..=120 {
+        let next = BoxPx {
+            w: initial.w + step,
+            ..initial
+        };
+        for (i, state) in placements.iter_mut().enumerate() {
+            let desired = if i == 0 { Shown(next) } else { Hidden };
+            if let Some(change) = state.plan(desired) {
+                assert_eq!(change.visible, None);
+                plans += 1;
+                *state = desired;
+            }
+        }
+    }
+    assert_eq!(plans, 120);
+    // Switch to a previously hidden browser. Exactly one previous hide and one
+    // current show/position, and the 28 other loaded tabs remain untouched.
+    let next = BoxPx {
+        w: initial.w + 120,
+        ..initial
+    };
+    let changes: Vec<_> = placements
+        .iter()
+        .enumerate()
+        .filter_map(|(i, state)| state.plan(if i == 17 { Shown(next) } else { Hidden }))
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            ChildChange {
+                rect: None,
+                visible: Some(false)
+            },
+            ChildChange {
+                rect: Some(next),
+                visible: Some(true)
+            }
+        ]
+    );
+}

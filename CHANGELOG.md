@@ -1,6 +1,15 @@
 # Изменения
 
 
+## 0.1.0-beta.5 — candidate
+
+- Общий кэш сглаженных векторных значков, собственная непрозрачная тема и 4 раздела настроек Windows; поиск с проверяемым HTTPS-шаблоном, редактор цветов, theme-only импорт/экспорт.
+- Точная геометрия CEF child при Win32 WM_SIZE, suppression redundant placement и title-only обновление, общая keyboard policy, per-tab home identity. Без автоматической выгрузки и принудительного отключения аппаратного ускорения.
+- Отдельные подтверждения очистки cookies и HTTP cache, диагностика committed соединения, локальные DevTools F12.
+- Постоянный beta-канал с versioned release assets/manifest, добровольная проверка без скачивания/запуска EXE.
+- Нативный Linux x86_64 CEF Views preview, профиль, вкладки, close consent, bounded save; не полный набор Windows-функций.
+- Обязательные реальные Windows regressions: длинная страница+форма, viewport при панелях/resize/fullscreen/minimize, профильная изоляция; Linux native X11 gate. Возможности текущего опубликованного выпуска — в BETA.md.
+
 ## 0.1.0-beta.4 — интерфейс, нагрузка, история
 
 - Компактная векторная нативная панель и более читаемые вкладки, доступные реальные контролы; оригинальные SVG-исходники иконок. Не отдельный шейдерный веб-движок.
@@ -24,15 +33,9 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версии следуют [Semantic Versioning](https://semver.org/lang/ru/).
 
-## [Unreleased]
+## [0.1.0-beta.2] — предварительный выпуск
 
-### Добавлено
-- Каркас проекта на Rust (edition 2024), подключение Microsoft Edge WebView2 через `webview2-com`.
-- Инфраструктура репозитория: лицензия MIT, `.gitignore`, `.gitattributes`, GitHub Actions для проверки качества, сборки Windows EXE и публикации релизов по тегам.
-
-## [0.1.0-beta.2] — кандидат, не опубликован
-
-- По пожеланию пользователя WebView2 заменён на отдельный официальный CEF Chromium 158.0.7 с sandbox bootstrap и Rust DLL.
+- WebView2 заменён на отдельный официальный CEF Chromium 158.0.7 с sandbox bootstrap и Rust DLL.
 - Реализован настоящий нативный CEF browser host, отдельные браузеры во вкладках, поддержка обычной навигации, сессия/закладки и нативные загрузки.
 - Подготовлены тесты и воспроизводимая изолированная Windows-приёмка. Фактические результаты в TEST_REPORT.md; не считать запись подтверждением runtime.
 
@@ -48,11 +51,3 @@
 ### Проверки
 - 26 тестов парсера прошли локально в Linux, Windows MSVC x64 typecheck/Clippy прошли из Linux. Подробности и ограничения — [TEST_REPORT.md](TEST_REPORT.md).
 - Выпуск содержит исходный код; окно Win32, контроллер WebView2 и вкладки ещё не реализованы.
-
-## [0.1.0] — планируется
-
-Первый рабочий выпуск: нативная панель, вкладки, навигация, история, закладки, сессия,
-блокировка рекламы, загрузки WebView2, управление памятью и проверка на реальном приложении.
-
-[Unreleased]: https://github.com/ytkajjj-lang/CHROME-RUST/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/ytkajjj-lang/CHROME-RUST/releases/tag/v0.1.0

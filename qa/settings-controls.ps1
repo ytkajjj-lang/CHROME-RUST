@@ -39,8 +39,8 @@ $root=[IntPtr]$Browser.MainWindowHandle
 [ChromeRustQaWin32]::ValidateRoot($root,$owner)
 $initial='Проверка обновлений ещё не выполнялась.'
 $pending='Проверяем официальный GitHub релиз…'
-$off='Автоматическая проверка обновлений при запуске: выключена'
-$on='Автоматическая проверка обновлений при запуске: включена'
+$off='Проверять новые версии браузера при запуске (без скачивания/установки): выключено'
+$on='Проверять новые версии браузера при запуске (без скачивания/установки): включено'
 function Pass-Step([string]$Label,[object]$Details=$null) {
     $steps.Add([pscustomobject]@{test=$Label;result='PASS';details=$Details})
     Write-Host "Settings: PASS $Label"
@@ -94,12 +94,12 @@ function Complete-Check([System.Diagnostics.Process]$Process,[IntPtr]$Window,[ui
     Write-Host "Settings $Kind check outcome: $state (network failures explicitly reported, never claimed success)"
     return $state
 }
-function Capture-Settings([System.Diagnostics.Process]$Process,[IntPtr]$Window,[uint32]$PidValue) {
+function Capture-Settings([System.Diagnostics.Process]$Process,[IntPtr]$Window,[uint32]$PidValue,[switch]$Appearance) {
     if (![ChromeRustQaWin32]::SettingsPanelOpen($Window,$PidValue) -or
         [ChromeRustQaWin32]::Address($Window,$PidValue) -ne ($base+'/one')) { throw 'Incorrect fixture settings screenshot state.' }
     $winPS=Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
     $helper=Join-Path $PSScriptRoot 'CaptureOwnedWindow.ps1'
-    $output=Join-Path $qa 'native-window-settings.png'
+    $output=Join-Path $qa $(if ($Appearance) { 'native-window-appearance.png' } else { 'native-window-settings.png' })
     try {
         $started=$Process.StartTime.ToUniversalTime().ToString('o')
         $capture=Start-Process -FilePath $winPS -ArgumentList @('-NoProfile','-NonInteractive','-STA','-File',('"' + $helper + '"'),'-RootHandle',([string]$Window.ToInt64()),'-OwnerPid',([string]$PidValue),'-StartedUtc',$started,'-OutputPath',('"' + $output + '"')) -PassThru
@@ -173,7 +173,61 @@ try {
     if ([ChromeRustQaWin32]::SettingsAutoText($disabledRoot,$disabledOwner) -ne $off -or
         (Status-Class ([ChromeRustQaWin32]::SettingsStatus($disabledRoot,$disabledOwner))) -ne 'NOT_CHECKED' -or
         [ChromeRustQaWin32]::SettingsReleaseAvailable($disabledRoot,$disabledOwner)) { throw 'Disabled restart unexpectedly checked or exposed a release.' }
+    Pass-Step $step
+
+    # These are actual native controls on the local /one fixture. Configuration
+    # changes must not navigate/reload it and no provider search is submitted.
+    $step='search section applies providers locally and rejects malformed template'
+    $oneBefore=Completed '/one'; $readyBefore=Completed '/render-ready' 204
+    function Read-Prefs { try { (Get-Content -LiteralPath $sessionPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop).prefs } catch { $null } }
+    [ChromeRustQaWin32]::ClickBeta5Editor($disabledRoot,$disabledOwner,49)
+    Wait-Until $disabledRun 'native search section fields' { [ChromeRustQaWin32]::Beta5EditorVisible($disabledRoot,$disabledOwner,57) -and [ChromeRustQaWin32]::Beta5EditorVisible($disabledRoot,$disabledOwner,58) }
+    [ChromeRustQaWin32]::ClickBeta5Editor($disabledRoot,$disabledOwner,54)
+    Wait-Until $disabledRun 'Google configuration persisted without search' { (Read-Prefs).search_provider -eq 'google' -and [ChromeRustQaWin32]::Beta5EditorText($disabledRoot,$disabledOwner,52) -eq 'Текущий поисковик: www.google.com' }
+    [ChromeRustQaWin32]::SetBeta5EditorFixture($disabledRoot,$disabledOwner,57,'http://search.example.org/find?q={query}')
+    [ChromeRustQaWin32]::ClickBeta5Editor($disabledRoot,$disabledOwner,58)
+    Wait-Until $disabledRun 'malformed custom template rejected' { [ChromeRustQaWin32]::SecurityStatus($disabledRoot,$disabledOwner) -like 'Нужен адрес HTTPS*' }
+    if ((Read-Prefs).search_provider -ne 'google') { throw 'Invalid provider changed committed preferences.' }
+    [ChromeRustQaWin32]::SetBeta5EditorFixture($disabledRoot,$disabledOwner,57,'https://search.example.org/find?q={query}')
+    [ChromeRustQaWin32]::ClickBeta5Editor($disabledRoot,$disabledOwner,58)
+    Wait-Until $disabledRun 'validated custom provider stored (without search)' { (Read-Prefs).search_provider.custom -eq 'https://search.example.org/find?q={query}' -and [ChromeRustQaWin32]::Beta5EditorText($disabledRoot,$disabledOwner,52) -eq 'Текущий поисковик: search.example.org' }
+    if ([ChromeRustQaWin32]::Address($disabledRoot,$disabledOwner) -ne ($base+'/one') -or (Completed '/one') -ne $oneBefore -or (Completed '/render-ready' 204) -ne $readyBefore) { throw 'Applying search provider navigated/reloaded the fixture.' }
+    Pass-Step $step @{provider_requests_submitted=$false;view_unchanged=$true}
+
+    $step='appearance stages opaque colors; invalid alpha and preview do not persist; cancel and apply'
+    [ChromeRustQaWin32]::ClickBeta5Editor($disabledRoot,$disabledOwner,50)
+    Wait-Until $disabledRun 'native appearance editor and pinned actions' { [ChromeRustQaWin32]::Beta5EditorVisible($disabledRoot,$disabledOwner,69) -and [ChromeRustQaWin32]::Beta5EditorVisible($disabledRoot,$disabledOwner,63) -and [ChromeRustQaWin32]::Beta5EditorVisible($disabledRoot,$disabledOwner,64) }
+    $original=(Read-Prefs).theme.colors.background
+    [ChromeRustQaWin32]::ClickBeta5Editor($disabledRoot,$disabledOwner,62)
+    Wait-Until $disabledRun 'light preset stages RGB' { [ChromeRustQaWin32]::Beta5EditorText($disabledRoot,$disabledOwner,69) -eq '#F5F7FA' }
+    [ChromeRustQaWin32]::SetBeta5EditorFixture($disabledRoot,$disabledOwner,69,'#F5F7FA00')
+    [ChromeRustQaWin32]::ClickBeta5Editor($disabledRoot,$disabledOwner,64)
+    Wait-Until $disabledRun 'alpha rejected by native apply' { [ChromeRustQaWin32]::SecurityStatus($disabledRoot,$disabledOwner) -like 'Фон: Цвет должен иметь формат*' }
+    if ((Read-Prefs).theme.colors.background -ne $original) { throw 'Invalid alpha persisted.' }
+    [ChromeRustQaWin32]::ClickBeta5Editor($disabledRoot,$disabledOwner,62)
+    Wait-Until $disabledRun 'valid preset restored' { [ChromeRustQaWin32]::Beta5EditorText($disabledRoot,$disabledOwner,69) -eq '#F5F7FA' }
+    [ChromeRustQaWin32]::ClickBeta5Editor($disabledRoot,$disabledOwner,63)
+    Wait-Until $disabledRun 'actual preview action' { [ChromeRustQaWin32]::SecurityStatus($disabledRoot,$disabledOwner) -like 'Предпросмотр: изменена только оболочка*' }
+    if ((Read-Prefs).theme.colors.background -ne $original) { throw 'Preview unexpectedly persisted.' }
+    [ChromeRustQaWin32]::ClickBeta5Editor($disabledRoot,$disabledOwner,65)
+    Wait-Until $disabledRun 'cancel restores saved RGB in edit' { [ChromeRustQaWin32]::Beta5EditorText($disabledRoot,$disabledOwner,69) -eq $original }
+    [ChromeRustQaWin32]::ClickBeta5Editor($disabledRoot,$disabledOwner,62)
+    Wait-Until $disabledRun 'light preset for apply' { [ChromeRustQaWin32]::Beta5EditorText($disabledRoot,$disabledOwner,69) -eq '#F5F7FA' }
+    [ChromeRustQaWin32]::ClickBeta5Editor($disabledRoot,$disabledOwner,64)
+    Wait-Until $disabledRun 'theme apply persisted' { (Read-Prefs).theme.colors.background -eq '#F5F7FA' }
+    if ([ChromeRustQaWin32]::Address($disabledRoot,$disabledOwner) -ne ($base+'/one') -or (Completed '/one') -ne $oneBefore -or (Completed '/render-ready' 204) -ne $readyBefore) { throw 'Appearance actions navigated/reloaded the fixture.' }
+    $appearanceScreenshot=Capture-Settings $disabledRun $disabledRoot $disabledOwner -Appearance
     Close-One $disabledRun
+    Pass-Step $step @{visual_pixel_test=$false;verified_native_fields_and_persistence=$true;owned_hwnd_capture=$appearanceScreenshot}
+
+    $step='provider and applied solid appearance restored in actual restarted native controls'
+    $styled=Start-Restored $false; $styledOwner=[uint32]$styled.Id; $styledRoot=[IntPtr]$styled.MainWindowHandle
+    Open-Settings $styled $styledRoot $styledOwner
+    [ChromeRustQaWin32]::ClickBeta5Editor($styledRoot,$styledOwner,49)
+    Wait-Until $styled 'restored custom provider in native edit' { [ChromeRustQaWin32]::Beta5EditorVisible($styledRoot,$styledOwner,57) -and [ChromeRustQaWin32]::Beta5EditorText($styledRoot,$styledOwner,57) -eq 'https://search.example.org/find?q={query}' }
+    [ChromeRustQaWin32]::ClickBeta5Editor($styledRoot,$styledOwner,50)
+    Wait-Until $styled 'restored light color in native edit' { [ChromeRustQaWin32]::Beta5EditorVisible($styledRoot,$styledOwner,69) -and [ChromeRustQaWin32]::Beta5EditorText($styledRoot,$styledOwner,69) -eq '#F5F7FA' }
+    Close-One $styled
     if (!(Pref-Is $false)) { throw 'Final disabled preference or local session mismatch.' }
     Pass-Step $step
     [pscustomobject]@{status='PASS';steps=$steps.ToArray();note='Real opt-in/manual check path. EXPLICIT_CHECK_ERROR is not a successful network response. No release opened, installer downloaded or launched. Only fresh isolated profile.'}|ConvertTo-Json -Depth 6|Set-Content -LiteralPath $evidence -Encoding utf8

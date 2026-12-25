@@ -19,5 +19,7 @@
 .env.*
 
 .cef-cache/
+.cef-linux-cache/
+/layout-tests
 __pycache__/
 *.pyc

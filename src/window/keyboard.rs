@@ -40,7 +40,7 @@ impl State {
             0x2c if unsafe { GetKeyState(0xbc) < 0 } => 0xbc,
             _ => return false,
         };
-        shortcuts::command(key, ctrl, shift, alt, self.full.get()).is_some()
+        shortcuts::command(key, ctrl, shift, alt, self.full.get(), false).is_some()
     }
     pub(super) fn scroll_panel(&self, down: bool) {
         self.scroll_panel_rows(down, 1);
@@ -59,7 +59,7 @@ impl State {
         // the first/last visible row instead of losing focus into the host.
         if was_panel && !focusable(focused) {
             let candidates: Vec<_> = if self.panel.get() == Panel::Settings {
-                self.settings_handles()
+                self.settings_scroll_handles()
                     .into_iter()
                     .filter(|&h| focusable(h))
                     .collect()
@@ -110,7 +110,7 @@ impl State {
     pub(super) fn panel_page(&self, down: bool) {
         let line = self.scale(27);
         let heights: Vec<_> = if self.panel.get() == Panel::Settings {
-            self.settings_heights().to_vec()
+            self.settings_heights()
         } else {
             self.panel_rows
                 .borrow()
@@ -127,7 +127,11 @@ impl State {
         let view = self.viewport();
         let scroll = layout::panel_scroll(
             &heights,
-            view.bottom - view.top - self.panel_rows_top(),
+            if self.panel.get() == Panel::Settings {
+                self.settings_scroll_room()
+            } else {
+                view.bottom - view.top - self.panel_rows_top()
+            },
             self.panel_offset.get(),
         );
         self.scroll_panel_rows(down, (scroll.end - scroll.start).max(1));
@@ -135,6 +139,9 @@ impl State {
     pub(super) fn move_focus(&self, reverse: bool) {
         // Visual order, not creation-ID order. Disabled/hidden controls do not trap focus.
         let current = unsafe { GetFocus() };
+        if self.settings_focus_step(current, reverse) {
+            return;
+        }
         let mut order: Vec<_> = self
             .tabs
             .borrow()
@@ -167,14 +174,13 @@ impl State {
                 ID_HISTORY_CLEAR,
                 ID_BOOKMARK_PAGE_PREV,
                 ID_BOOKMARK_PAGE_NEXT,
-                ID_SETTINGS_CHECK,
-                ID_SETTINGS_AUTO,
-                ID_SETTINGS_RELEASE,
-                ID_SETTINGS_GPU,
             ]
             .into_iter()
             .map(|id| self.h(id)),
         );
+        if self.panel.get() == Panel::Settings {
+            order.extend(self.settings_handles());
+        }
         order.extend(
             self.panel_rows
                 .borrow()
@@ -204,6 +210,10 @@ fn focusable(h: Handle) -> bool {
 }
 
 impl Window {
+    pub fn focus_from_page(&self, reverse: bool) {
+        self.state.move_focus(reverse);
+    }
+
     pub fn focus_panel(&self) {
         let s = &self.state;
         if s.full.get() || s.panel.get() == Panel::None {

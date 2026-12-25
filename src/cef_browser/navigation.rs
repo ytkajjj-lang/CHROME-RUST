@@ -60,14 +60,16 @@ pub(super) fn emit_popup(
 }
 
 wrap_display_handler! {
-    pub(super) struct TabDisplay { key: TabKey, page: Arc<RwLock<String>> }
+    pub(super) struct TabDisplay { key: TabKey, page: Arc<RwLock<Option<String>>> }
     impl DisplayHandler {
         fn on_address_change(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, url: Option<&CefString>) {
             if !frame.is_some_and(|frame| frame.is_main() != 0) { return; }
             let Some(url) = url else { return; };
             let actual_url = url.to_string();
-            let url = crate::navigation::home::model_url(&actual_url).to_owned();
-            if let Ok(mut page) = self.page.write() { *page = url.clone(); }
+            let Some(state)=ui_state(self.key) else {return;};
+            let url=state.homes.borrow().model_url(&actual_url).to_owned();
+            state.commit.borrow_mut().address_changed(&url);
+            if let Ok(mut page) = self.page.write() { *page = crate::navigation::host_of(&url); }
             send_event(self.key, BrowserEvent::Source { id: self.key.id, generation: self.key.generation, url });
         }
         fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
@@ -141,7 +143,7 @@ wrap_load_handler! {
 }
 
 wrap_request_handler! {
-    pub(super) struct TabRequest { key: TabKey, blocker: Blocker, page: Arc<RwLock<String>> }
+    pub(super) struct TabRequest { key: TabKey, blocker: Blocker, page: Arc<RwLock<Option<String>>> }
     impl RequestHandler {
         fn on_before_browse(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>,
             request: Option<&mut Request>, _user_gesture: i32, _is_redirect: i32) -> i32 {
@@ -202,7 +204,7 @@ wrap_request_handler! {
 }
 
 wrap_resource_request_handler! {
-    struct TabResource { blocker: Blocker, page: Arc<RwLock<String>>, block_candidate: bool, is_navigation: bool, is_download: bool }
+    struct TabResource { blocker: Blocker, page: Arc<RwLock<Option<String>>>, block_candidate: bool, is_navigation: bool, is_download: bool }
     impl ResourceRequestHandler {
         fn on_before_resource_load(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>,
             request: Option<&mut Request>, _callback: Option<&mut Callback>) -> ReturnValue {
@@ -223,7 +225,7 @@ wrap_resource_request_handler! {
                 && let Ok(page) = self.page.read() {
                     // User-configured third-party domain block only; never
                     // intercept documents, media, downloads or certificates.
-                    if self.blocker.should_block(&request_url, &page) {
+                    if self.blocker.should_block_host(&request_url, page.as_deref()) {
                         return ReturnValue::CANCEL;
                     }
                 }

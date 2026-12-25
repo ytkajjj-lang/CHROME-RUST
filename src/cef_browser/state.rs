@@ -1,8 +1,8 @@
 //! UI-thread storage, event queue and single-use beforeunload replies.
-use super::commit::CommitProof;
 use super::view::View;
 use crate::app_types::{Command, WAKE};
 use crate::downloads::DownloadManager;
+use crate::lifecycle::CommitProof;
 use cef::{Browser, CefString, ImplJsdialogCallback, JsdialogCallback, ThreadId, currently_on};
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -68,10 +68,10 @@ pub enum BrowserEvent {
         title: String,
         committed_at: std::time::Instant,
     },
-    Audio {
+    FocusBoundary {
         id: u64,
         generation: u64,
-        audible: bool,
+        reverse: bool,
     },
     Fullscreen {
         id: u64,
@@ -133,6 +133,7 @@ pub(super) struct UiState {
     pub(super) browser: BrowserSlot,
     pub(super) load_outcome: LoadOutcome,
     pub(super) commit: Rc<RefCell<CommitProof>>,
+    pub(super) homes: Rc<RefCell<crate::navigation::home::HomeHistory>>,
     pub(super) pending_dialog: Rc<RefCell<Option<BeforeUnloadPrompt>>>,
     pub(super) downloads: DownloadManager,
 }

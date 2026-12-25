@@ -37,6 +37,7 @@ impl State {
             SetWindowLongPtrW(h, GWLP_USERDATA, old);
             SetWindowLongPtrW(h, GWLP_WNDPROC, child_proc as *const () as isize);
         }
+        self.forget_placement(h);
         self.controls.borrow_mut().insert(
             id,
             Control {
@@ -96,6 +97,7 @@ impl State {
     }
     pub(super) fn remove(&self, h: Handle) {
         self.clear_hover(h);
+        self.forget_placement(h);
         unsafe {
             DestroyWindow(h);
         }

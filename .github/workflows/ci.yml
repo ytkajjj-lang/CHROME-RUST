@@ -113,7 +113,7 @@ jobs:
           }
           $env:TEMP = $evidence
           $env:TMP = $evidence
-          foreach ($script in @('qa/smoke-windows.ps1','qa/extended-controls.ps1','qa/download-controls.ps1','qa/session-restart.ps1','qa/media-controls.ps1','qa/InvokeMediaPlay.ps1','qa/CaptureOwnedWindow.ps1','qa/history-controls.ps1','qa/settings-controls.ps1','qa/video-probe.ps1','qa/security-controls.ps1','qa/InvokeSecurityMarker.ps1','qa/InspectOfflineHome.ps1')) {
+          foreach ($script in @('qa/smoke-windows.ps1','qa/extended-controls.ps1','qa/download-controls.ps1','qa/session-restart.ps1','qa/media-controls.ps1','qa/InvokeMediaPlay.ps1','qa/CaptureOwnedWindow.ps1','qa/history-controls.ps1','qa/settings-controls.ps1','qa/video-probe.ps1','qa/security-controls.ps1','qa/InvokeSecurityMarker.ps1','qa/InspectOfflineHome.ps1','qa/InvokeLongFixture.ps1','qa/long-page-controls.ps1','qa/privacy-controls.ps1','qa/video-timing.ps1')) {
             $tokens = $null
             $errors = $null
             $null = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD $script), [ref]$tokens, [ref]$errors)
@@ -124,6 +124,8 @@ jobs:
           .\qa\smoke-windows.ps1 -Exe "$unpacked/chrome-rust.exe" -StartupSeconds 120 -History
           .\qa\smoke-windows.ps1 -Exe "$unpacked/chrome-rust.exe" -StartupSeconds 120 -Settings
           .\qa\smoke-windows.ps1 -Exe "$unpacked/chrome-rust.exe" -StartupSeconds 120 -Security
+          .\qa\smoke-windows.ps1 -Exe "$unpacked/chrome-rust.exe" -StartupSeconds 120 -LongPage
+          .\qa\smoke-windows.ps1 -Exe "$unpacked/chrome-rust.exe" -StartupSeconds 120 -Privacy
           $hash = (Get-FileHash -LiteralPath "dist/$env:ARTIFACT.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
           [IO.File]::WriteAllText((Join-Path $PWD 'dist/SHA256SUMS-x64.txt'), "$hash  $env:ARTIFACT.zip`n", [Text.Encoding]::ASCII)
       - name: Required pinned local VP9 two-video native probe
@@ -133,19 +135,19 @@ jobs:
           # Pinned original VP9 streams require no FFmpeg on the Windows runner;
           # a real renderer/timeline failure is not converted into a pass.
           .\qa\video-probe.ps1 -Exe "$unpacked/chrome-rust.exe"
-      - name: Compare exact previous beta.3 on same hosted x64 runner (diagnostic, not release gate)
+      - name: Compare exact previous beta.4 on same hosted x64 runner (diagnostic, not release gate)
         continue-on-error: true
         shell: pwsh
         run: |
-          # Same isolated local fixtures and runner, exact public beta.3 ZIP.
+          # Same isolated local fixtures and runner, exact public beta.4 ZIP.
           # This single sequential A/B is not a hardware or internet benchmark.
           $originalTemp = $env:RUNNER_TEMP
-          $baseline = Join-Path $originalTemp 'cef-beta3-baseline'
+          $baseline = Join-Path $originalTemp 'cef-beta4-baseline'
           New-Item -ItemType Directory -Path $baseline | Out-Null
-          $zip = Join-Path $baseline 'beta3.zip'
-          $expected = '7c73c52451eb00d3b46d2463043ae8239a23037f1076c4075e9ccbea9cf60bb8'
-          $url = 'https://github.com/ytkajjj-lang/CHROME-RUST/releases/download/v0.1.0-beta.3/Chrome-Rust-CEF-0.1.0-beta.3-windows-x64.zip'
-          $report = [ordered]@{ status='FAIL'; tag='v0.1.0-beta.3'; commit='8febfbbcb95cdb6e829c2ce059901cb9a582a82b'; expected_zip_sha256=$expected; limitation='Same fixture/runner, one sequential pass; not a physical-device or YouTube benchmark.' }
+          $zip = Join-Path $baseline 'beta4.zip'
+          $expected = '48f77d9d821313726dbbf2a25de6d3c7e20085aed28e2b2bc343d1ac1d4d586f'
+          $url = 'https://github.com/ytkajjj-lang/CHROME-RUST/releases/download/v0.1.0-beta.4/Chrome-Rust-CEF-0.1.0-beta.4-windows-x64.zip'
+          $report = [ordered]@{ status='FAIL'; tag='v0.1.0-beta.4'; commit='6047be3945b21d6d9b1f495fe2ecc282be22e2ac'; expected_zip_sha256=$expected; limitation='Same fixture/runner, one sequential pass; not a physical-device or YouTube benchmark.' }
           try {
             Invoke-WebRequest -Uri $url -OutFile $zip -TimeoutSec 300
             if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected) { throw 'Baseline public ZIP checksum mismatch' }
@@ -197,19 +199,22 @@ jobs:
             ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/history-controls.json
             ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/settings-controls.json
             ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/security-controls.json
+            ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/long-page-controls.json
+            ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/privacy-controls.json
             ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/native-window-one.png
             ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/native-window-media.png
             ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/native-window-settings.png
+            ${{ runner.temp }}/cef-smoke-evidence/ChromeRust-QA-*/native-window-appearance.png
             ${{ runner.temp }}/ChromeRust-QA-Video-*/manifest.json
             ${{ runner.temp }}/ChromeRust-QA-Video-*/requests.jsonl
             ${{ runner.temp }}/ChromeRust-QA-Video-*/video-probe.json
-            ${{ runner.temp }}/cef-beta3-baseline/baseline.json
-            ${{ runner.temp }}/cef-beta3-baseline/evidence/ChromeRust-QA-*/media-controls.json
-            ${{ runner.temp }}/cef-beta3-baseline/evidence/ChromeRust-QA-Video-*/video-probe.json
+            ${{ runner.temp }}/cef-beta4-baseline/baseline.json
+            ${{ runner.temp }}/cef-beta4-baseline/evidence/ChromeRust-QA-*/media-controls.json
+            ${{ runner.temp }}/cef-beta4-baseline/evidence/ChromeRust-QA-Video-*/video-probe.json
           if-no-files-found: ignore
 
   installer_compile:
-    name: Build candidate Setup from tested beta.4 native ZIP
+    name: Build candidate Setup from tested beta.5 native ZIP
     needs: build
     runs-on: windows-2022
     timeout-minutes: 15
@@ -230,7 +235,7 @@ jobs:
           ARTIFACT: ${{ needs.build.outputs.artifact_name }}
           VERSION: ${{ needs.build.outputs.version }}
         run: |
-          if ($env:VERSION -ne '0.1.0-beta.4' -or $env:ARTIFACT -ne "Chrome-Rust-CEF-$env:VERSION-windows-x64") { throw 'Unexpected artifact version' }
+          if ($env:VERSION -ne '0.1.0-beta.5' -or $env:ARTIFACT -ne "Chrome-Rust-CEF-$env:VERSION-windows-x64") { throw 'Unexpected artifact version' }
           $line = (Get-Content -LiteralPath portable-input/SHA256SUMS-x64.txt -Raw).Trim()
           if ($line -notmatch ('^([a-f0-9]{64})  ' + [regex]::Escape("$env:ARTIFACT.zip") + '$')) { throw 'ZIP checksum sidecar invalid' }
           $hash = $Matches[1]
@@ -239,15 +244,15 @@ jobs:
         id: candidate
         uses: actions/upload-artifact@v4
         with:
-          name: beta4-setup-ci-candidate-not-for-release-${{ github.run_attempt }}
+          name: beta5-setup-ci-candidate-not-for-release-${{ github.run_attempt }}
           path: |
-            dist/setup/Chrome-Rust-CEF-0.1.0-beta.4-Setup-x64.exe
+            dist/setup/Chrome-Rust-CEF-0.1.0-beta.5-Setup-x64.exe
             dist/setup/SHA256-Setup-x64.txt
           if-no-files-found: error
           compression-level: 0
 
   installer:
-    name: Verify genuine interactive beta.4 Setup EXE
+    name: Verify genuine interactive beta.5 Setup EXE
     needs: installer_compile
     runs-on: windows-latest
     timeout-minutes: 15
@@ -268,18 +273,18 @@ jobs:
       - name: Verify candidate hash, install using real wizard, launch and uninstall
         shell: pwsh
         run: |
-          $name='Chrome-Rust-CEF-0.1.0-beta.4-Setup-x64.exe'
+          $name='Chrome-Rust-CEF-0.1.0-beta.5-Setup-x64.exe'
           $exe=Join-Path $PWD "dist/setup/$name"
           $line=(Get-Content -LiteralPath 'dist/setup/SHA256-Setup-x64.txt' -Raw).Trim()
           if ($line -notmatch ('^([a-f0-9]{64})  ' + [regex]::Escape($name) + '$') -or (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $Matches[1]) { throw 'Candidate checksum mismatch' }
-          .\installer\QA-SETUP.ps1 -Installer $exe -SmokeScript .\qa\smoke-windows.ps1 -AppName Chrome-Rust -Version '0.1.0-beta.4' -ShortcutRelativePath 'Chrome-Rust beta.4.lnk' -TimeoutSeconds 180
+          .\installer\QA-SETUP.ps1 -Installer $exe -SmokeScript .\qa\smoke-windows.ps1 -AppName Chrome-Rust -Version '0.1.0-beta.5' -ShortcutRelativePath 'Chrome-Rust beta.5.lnk' -TimeoutSeconds 180
       - name: Upload tested interactive Setup EXE
         id: setup_artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Chrome-Rust-CEF-beta4-Setup-x64-${{ github.run_attempt }}
+          name: Chrome-Rust-CEF-beta5-Setup-x64-${{ github.run_attempt }}
           path: |
-            dist/setup/Chrome-Rust-CEF-0.1.0-beta.4-Setup-x64.exe
+            dist/setup/Chrome-Rust-CEF-0.1.0-beta.5-Setup-x64.exe
             dist/setup/SHA256-Setup-x64.txt
           if-no-files-found: error
           compression-level: 0

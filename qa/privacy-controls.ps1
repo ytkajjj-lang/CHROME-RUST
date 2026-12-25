@@ -1,0 +1,257 @@
+﻿param(
+    [Parameter(Mandatory=$true)][System.Diagnostics.Process]$Browser,
+    [Parameter(Mandatory=$true)]$Manifest,
+    [Parameter(Mandatory=$true)][string]$RequestLog,
+    [Parameter(Mandatory=$true)][string]$ProfileDirectory,
+    [Parameter(Mandatory=$true)][string]$DownloadDirectory,
+    [Parameter(Mandatory=$true)][string]$QaDirectory,
+    [Parameter(Mandatory=$true)][string]$Exe,
+    [int]$TimeoutSeconds=60
+)
+$ErrorActionPreference='Stop'
+if ($env:OS -ne 'Windows_NT' -or $env:GITHUB_ACTIONS -ne 'true' -or
+    $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $TimeoutSeconds -lt 30 -or $TimeoutSeconds -gt 120) {
+    throw 'Privacy QA requires disposable hosted Windows CI and bounded timeout.'
+}
+$base=[string]$Manifest.base_url
+if ($base -notmatch '^http://127\.0\.0\.1:[0-9]+$' -or $Manifest.start_url -ne ($base+'/one') -or $Manifest.privacy_fixture -ne 1) { throw 'Only the designated loopback privacy fixture is allowed.' }
+$qa=(Resolve-Path -LiteralPath $QaDirectory).Path
+if ((Split-Path -Leaf $qa) -notmatch '^ChromeRust-QA-[a-f0-9]{32}$' -or
+    $qa -ne (Join-Path ([IO.Path]::GetTempPath()) (Split-Path -Leaf $qa))) { throw 'Unexpected isolated privacy root.' }
+foreach ($path in @($qa,$ProfileDirectory,$DownloadDirectory,$RequestLog)) {
+    if ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Reparse point in QA paths.' }
+}
+$profileA=(Resolve-Path -LiteralPath $ProfileDirectory).Path
+$downloadsA=(Resolve-Path -LiteralPath $DownloadDirectory).Path
+$log=(Resolve-Path -LiteralPath $RequestLog).Path
+if ($profileA -ne (Join-Path $qa 'profile') -or $downloadsA -ne (Join-Path $qa 'downloads') -or $log -ne (Join-Path $qa 'requests.jsonl')) { throw 'Privacy fixture paths escaped isolated root.' }
+$profileB=Join-Path $qa 'profile-b';$downloadsB=Join-Path $qa 'downloads-b'
+if ((Test-Path -LiteralPath $profileB) -or (Test-Path -LiteralPath $downloadsB)) { throw 'Expected fresh adjacent QA profile B.' }
+New-Item -ItemType Directory -Path $profileB,$downloadsB | Out-Null
+$exePath=(Resolve-Path -LiteralPath $Exe).Path
+if ((Split-Path -Leaf $exePath) -ne 'chrome-rust.exe') { throw 'Expected verified bundle bootstrap.' }
+if (-not ('ChromeRustQaWin32' -as [type])) { Add-Type -Path (Join-Path $PSScriptRoot 'OwnedWin32.cs') }
+$evidence=Join-Path $qa 'privacy-controls.json'
+$steps=New-Object 'System.Collections.Generic.List[object]'
+$runs=New-Object 'System.Collections.Generic.List[System.Diagnostics.Process]'
+$step='setup'
+$ownerA=[uint32]$Browser.Id;$rootA=[IntPtr]$Browser.MainWindowHandle
+[ChromeRustQaWin32]::ValidateRoot($rootA,$ownerA)
+$cacheOutcome='NOT_RUN';$devtoolsOutcome='NOT_RUN'
+function Record-Step([string]$Label,[string]$Result='PASS',[object]$Details=$null) {
+    $steps.Add([pscustomobject]@{test=$Label;result=$Result;details=$Details})
+    Write-Host "Privacy: $Result $Label"
+}
+function Requests([string]$Route,[int]$Status=200) {
+    return @(Get-Content -LiteralPath $log | ForEach-Object { try { $_|ConvertFrom-Json -ErrorAction Stop } catch {} } | Where-Object {
+        $_.route -eq $Route -and $_.method -eq 'GET' -and $_.status -eq $Status -and $_.completed -eq $true
+    })
+}
+function Count-Requests([string]$Route,[int]$Status=200) { return @(Requests $Route $Status).Count }
+function Wait-Until([System.Diagnostics.Process]$Process,[string]$Label,[scriptblock]$Predicate) {
+    $deadline=(Get-Date).AddSeconds($TimeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        $Process.Refresh()
+        if ($Process.HasExited) { throw "Owned browser exited during $Label ($($Process.ExitCode))" }
+        if (& $Predicate) { return }
+        Start-Sleep -Milliseconds 125
+    }
+    throw "Timeout waiting for $Label"
+}
+function Navigate-Local([System.Diagnostics.Process]$Process,[IntPtr]$Window,[string]$Route,[string]$Ready,[int]$Status=200) {
+    if ($Route -notmatch '^/(one|history-error|privacy-(set-[ab]|read-[ab]|cache-[123]))$' -or
+        $Ready -notmatch '^/(render-ready|history-error-ready|privacy-(ready-[ab]|cache-ready-[123]))$') { throw 'Unexpected native privacy route.' }
+    $procOwner=[uint32]$Process.Id
+    $before=Count-Requests $Route $Status;$readyBefore=Count-Requests $Ready 204
+    [ChromeRustQaWin32]::Navigate($Window,$procOwner,($base+$Route))
+    Wait-Until $Process "local $Route and renderer receipt" {
+        (Count-Requests $Route $Status) -gt $before -and (Count-Requests $Ready 204) -gt $readyBefore -and
+            [ChromeRustQaWin32]::Address($Window,$procOwner) -eq ($base+$Route)
+    }
+}
+function Read-Marker([System.Diagnostics.Process]$Process,[IntPtr]$Window,[string]$Profile,[bool]$Expected) {
+    if ($Profile -notin @('a','b')) { throw 'Unexpected fixture profile.' }
+    $route='/privacy-read-'+$Profile;$before=Count-Requests $route
+    Navigate-Local $Process $Window $route ('/privacy-ready-'+$Profile)
+    $rows=@(Requests $route | Select-Object -Skip $before)
+    if ($rows.Count -lt 1) { throw 'No completed local non-setting read receipt.' }
+    foreach ($row in $rows) {
+        if ($row.marker_present -isnot [bool] -or $row.marker_present -ne $Expected) { throw 'Synthetic marker presence did not match expected profile state.' }
+    }
+}
+function Open-Privacy([System.Diagnostics.Process]$Process,[IntPtr]$Window) {
+    $procOwner=[uint32]$Process.Id
+    if (![ChromeRustQaWin32]::SettingsPanelOpen($Window,$procOwner)) { [ChromeRustQaWin32]::ToggleSettingsPanel($Window,$procOwner) }
+    Wait-Until $Process 'owned Settings' { [ChromeRustQaWin32]::SettingsPanelOpen($Window,$procOwner) }
+    [ChromeRustQaWin32]::OpenPrivacyCategory($Window,$procOwner)
+    Wait-Until $Process 'exact privacy controls' { [ChromeRustQaWin32]::PrivacyCategoryReady($Window,$procOwner) }
+}
+function Close-Privacy([System.Diagnostics.Process]$Process,[IntPtr]$Window) {
+    $procOwner=[uint32]$Process.Id
+    if ([ChromeRustQaWin32]::SettingsPanelOpen($Window,$procOwner)) { [ChromeRustQaWin32]::ToggleSettingsPanel($Window,$procOwner) }
+    Wait-Until $Process 'Settings closed' { ![ChromeRustQaWin32]::SettingsPanelOpen($Window,$procOwner) }
+}
+function Privacy-Action([System.Diagnostics.Process]$Process,[IntPtr]$Window,[string]$Kind,[bool]$Confirm) {
+    $procOwner=[uint32]$Process.Id
+    Open-Privacy $Process $Window
+    [ChromeRustQaWin32]::PostPrivacyAction($Window,$procOwner,$Kind)
+    Wait-Until $Process 'exact native consent dialog' { [ChromeRustQaWin32]::ConfirmOwnedPrivacy($Window,$procOwner,$Kind,$Confirm) }
+    Wait-Until $Process 'consent dialog closed' { [ChromeRustQaWin32]::PrivacyModalClosed($Window,$procOwner) }
+    if ($Confirm) {
+        Wait-Until $Process 'actual CEF callback completion' {
+            $text=[ChromeRustQaWin32]::SecurityStatus($Window,$procOwner)
+            if ($Kind -eq 'cookies') {
+                # At least our synthetic cookie must have been deleted, and the
+                # backing-store flush callback must be acknowledged.
+                return $text -match '^CEF подтвердил удаление cookies текущего профиля \([1-9][0-9]*\) и завершение записи\. Открытые страницы могут создать их снова\.$'
+            }
+            return $text -eq 'CEF подтвердил завершение очистки HTTP-кэша текущего профиля.'
+        }
+    }
+    Close-Privacy $Process $Window
+}
+function Close-One([System.Diagnostics.Process]$Process,[IntPtr]$Window) {
+    [ChromeRustQaWin32]::ClosePrivacyHost($Window,[uint32]$Process.Id)
+    if (!$Process.WaitForExit($TimeoutSeconds*1000)) { throw 'Owned privacy browser did not exit normally.' }
+    $Process.Refresh()
+    if ($Process.ExitCode -ne 0) { throw 'Owned privacy process had nonzero exit.' }
+}
+function Start-One([string]$Profile,[string]$Downloads,[bool]$Fresh) {
+    if (!(($Profile -eq $profileA -and $Downloads -eq $downloadsA) -or ($Profile -eq $profileB -and $Downloads -eq $downloadsB))) { throw 'Unexpected browser profile path pair.' }
+    foreach ($path in @($Profile,$Downloads)) {
+        if ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected profile reparse point.' }
+    }
+    $before=Count-Requests '/one';$readyBefore=Count-Requests '/render-ready' 204
+    $argv=@('--profile-dir',('"'+$Profile+'"'),'--download-dir',('"'+$Downloads+'"'))
+    if ($Fresh) { $argv+=@('--start-url',($base+'/one')) }
+    $proc=Start-Process -FilePath $exePath -ArgumentList $argv -WorkingDirectory (Split-Path -Parent $exePath) -PassThru
+    $runs.Add($proc)
+    $procOwner=[uint32]$proc.Id
+    Wait-Until $proc 'isolated profile startup/restored One' {
+        $newWindow=[IntPtr]$proc.MainWindowHandle
+        if ($newWindow -eq [IntPtr]::Zero) { return $false }
+        [ChromeRustQaWin32]::ValidateRoot($newWindow,$procOwner)
+        (Count-Requests '/one') -gt $before -and (Count-Requests '/render-ready' 204) -gt $readyBefore -and
+            [ChromeRustQaWin32]::Address($newWindow,$procOwner) -eq ($base+'/one')
+    }
+    return $proc
+}
+function Read-SessionA {
+    $session=Get-Content -LiteralPath (Join-Path $profileA 'session.json') -Raw|ConvertFrom-Json
+    if (@($session.tabs).Count -ne 1 -or $session.active -ne 0 -or $session.tabs[0].url -ne ($base+'/one') -or
+        @($session.bookmarks).Count -ne 1 -or $session.bookmarks[0].url -ne ($base+'/one') -or $session.prefs.check_updates_on_start -ne $false -or
+        $session.prefs.history_enabled -ne $false) { throw 'Privacy operations did not preserve isolated session/bookmark/opt-outs.' }
+    if ((Get-Content -LiteralPath $downloadMarker -Raw) -ne 'owned privacy fixture') { throw 'Unrelated synthetic download marker changed.' }
+}
+try {
+    $step='fresh A marker absent; own synthetic persistent marker set/read, unrelated bookmark and download marker created'
+    [ChromeRustQaWin32]::ClickStateControl($rootA,$ownerA,17) # local /one bookmark
+    $downloadMarker=Join-Path $downloadsA 'privacy-qa-preserve.txt'
+    if (Test-Path -LiteralPath $downloadMarker) { throw 'Expected unused synthetic marker path.' }
+    'owned privacy fixture'|Set-Content -LiteralPath $downloadMarker -NoNewline -Encoding ascii
+    Read-Marker $Browser $rootA 'a' $false
+    Navigate-Local $Browser $rootA '/privacy-set-a' '/privacy-ready-a'
+    Read-Marker $Browser $rootA 'a' $true
+    Record-Step $step 'PASS' @{marker_present=$true}
+
+    $step='fresh independent B absent, then set/read persistent marker and normal close'
+    $browserB=Start-One $profileB $downloadsB $true;$rootB=[IntPtr]$browserB.MainWindowHandle
+    Read-Marker $browserB $rootB 'b' $false
+    Navigate-Local $browserB $rootB '/privacy-set-b' '/privacy-ready-b'
+    Read-Marker $browserB $rootB 'b' $true
+    Navigate-Local $browserB $rootB '/one' '/render-ready'
+    Close-One $browserB $rootB
+    Record-Step $step 'PASS' @{marker_present=$true;fresh_independent_profile=$true}
+
+    $step='cache action only: require CEF completion and cookie marker still present; wire counts separately'
+    $initial=Count-Requests '/privacy-cache-asset'
+    Navigate-Local $Browser $rootA '/privacy-cache-1' '/privacy-cache-ready-1'
+    $primed=Count-Requests '/privacy-cache-asset'
+    Navigate-Local $Browser $rootA '/privacy-cache-2' '/privacy-cache-ready-2'
+    $warm=Count-Requests '/privacy-cache-asset'
+    Privacy-Action $Browser $rootA 'cache' $true
+    Navigate-Local $Browser $rootA '/privacy-cache-3' '/privacy-cache-ready-3'
+    $after=Count-Requests '/privacy-cache-asset'
+    Read-Marker $Browser $rootA 'a' $true
+    Record-Step $step 'PASS' @{callback=$true;cookie_marker_retained=$true}
+    $cacheOutcome=if ($primed -eq ($initial+1) -and $warm -eq $primed -and $after -eq ($warm+1)) {'PASS'} else {'NOT_PROVEN'}
+    Record-Step 'wire evidence of cached resource before clear and new request after clear' $cacheOutcome @{before=$initial;prime=$primed;warm=$warm;after=$after;note='No claim of cache eviction unless a pre-clear hit and post-clear miss are observed.'}
+
+    $step='decline cookie consent leaves synthetic marker present'
+    Privacy-Action $Browser $rootA 'cookies' $false
+    Read-Marker $Browser $rootA 'a' $true
+    Record-Step $step
+
+    $step='explicit consent clears A marker after deletion-and-flush callback'
+    Privacy-Action $Browser $rootA 'cookies' $true
+    Read-Marker $Browser $rootA 'a' $false
+    Record-Step $step 'PASS' @{marker_present=$false;flush_callback=$true}
+
+    $step='committed HTTP origin diagnostic and neutral 404 diagnostic are distinct'
+    Navigate-Local $Browser $rootA '/one' '/render-ready'
+    Wait-Until $Browser 'successful navigation callback' { [ChromeRustQaWin32]::SecurityStatus($rootA,$ownerA) -eq 'Готово.' }
+    Open-Privacy $Browser $rootA
+    [ChromeRustQaWin32]::PostPrivacyAction($rootA,$ownerA,'connection')
+    Wait-Until $Browser 'exact fixture origin and plaintext HTTP diagnostic' { [ChromeRustQaWin32]::DismissConnectionDiagnostic($rootA,$ownerA,($base+'/one'),$false) }
+    Wait-Until $Browser 'connection dialog closed' { [ChromeRustQaWin32]::PrivacyModalClosed($rootA,$ownerA) }
+    Close-Privacy $Browser $rootA
+    Navigate-Local $Browser $rootA '/history-error' '/history-error-ready' 404
+    Wait-Until $Browser '404 renderer completion' { [ChromeRustQaWin32]::SecurityStatus($rootA,$ownerA) -eq 'Готово.' }
+    Open-Privacy $Browser $rootA
+    [ChromeRustQaWin32]::PostPrivacyAction($rootA,$ownerA,'connection')
+    Wait-Until $Browser 'exact neutral connection diagnostic' { [ChromeRustQaWin32]::DismissConnectionDiagnostic($rootA,$ownerA,($base+'/history-error'),$true) }
+    Wait-Until $Browser 'neutral dialog closed' { [ChromeRustQaWin32]::PrivacyModalClosed($rootA,$ownerA) }
+    Close-Privacy $Browser $rootA
+    Record-Step $step 'PASS' @{plaintext_http=$true;failed_load_neutral=$true;trusted_https='NOT_RUN';pending_blob_security_diagnostic='NOT_RUN'}
+
+    $step='ordinary DevTools request, exact associated owned local inspector if identifiable'
+    Navigate-Local $Browser $rootA '/one' '/render-ready'
+    Open-Privacy $Browser $rootA
+    [ChromeRustQaWin32]::PostPrivacyAction($rootA,$ownerA,'devtools')
+    Wait-Until $Browser 'explicit DevTools request dispatched' { [ChromeRustQaWin32]::SecurityStatus($rootA,$ownerA) -eq 'Запрошен штатный локальный DevTools текущей вкладки.' }
+    $end=(Get-Date).AddSeconds(12);$inspector=[IntPtr]::Zero
+    while ((Get-Date) -lt $end) {
+        $inspector=[ChromeRustQaWin32]::FindFixtureDevTools($rootA,$ownerA,($base+'/one'))
+        if ($inspector -ne [IntPtr]::Zero) { break }
+        Start-Sleep -Milliseconds 200
+    }
+    if ($inspector -ne [IntPtr]::Zero) {
+        [ChromeRustQaWin32]::CloseFixtureDevTools($rootA,$ownerA,($base+'/one'),$inspector)
+        Wait-Until $Browser 'exact fixture inspector closed' { [ChromeRustQaWin32]::FindFixtureDevTools($rootA,$ownerA,($base+'/one')) -eq [IntPtr]::Zero }
+        $devtoolsOutcome='PASS'
+    } else { $devtoolsOutcome='NOT_PROVEN' }
+    Record-Step $step $devtoolsOutcome @{native_request_dispatched=$true;local_inspector_associated=($devtoolsOutcome -eq 'PASS');remote_endpoint_used=$false}
+    # If the inspector caption was not recognized, do not click or close an
+    # ambiguous window. Close the verified host normally; CEF owns teardown.
+    Close-One $Browser $rootA
+    Read-SessionA
+
+    $step='real A restart does not recover marker; bookmark/session and download marker stay intact'
+    $restartA=Start-One $profileA $downloadsA $false;$newRootA=[IntPtr]$restartA.MainWindowHandle
+    Read-Marker $restartA $newRootA 'a' $false
+    Navigate-Local $restartA $newRootA '/one' '/render-ready'
+    Close-One $restartA $newRootA
+    Read-SessionA
+    Record-Step $step 'PASS' @{marker_present=$false;bookmark_session_download_marker_and_history_optout_preserved=$true}
+
+    $step='real B restart still sends its own marker; A operation did not clear B'
+    $restartB=Start-One $profileB $downloadsB $false;$newRootB=[IntPtr]$restartB.MainWindowHandle
+    Read-Marker $restartB $newRootB 'b' $true
+    Navigate-Local $restartB $newRootB '/one' '/render-ready'
+    Close-One $restartB $newRootB
+    Record-Step $step 'PASS' @{marker_present=$true;profile_isolation=$true}
+    [pscustomobject]@{status='PASS';required='cookie deletion/flush, restart isolation, separate cache callback, HTTP/neutral diagnostics';optional_cache_wire=$cacheOutcome;optional_devtools_association=$devtoolsOutcome;steps=$steps.ToArray();note='Only local synthetic marker presence is recorded. NOT_PROVEN means no claim of native effect/window association. No user profile, external URL, remote debugger or cookie values.'}|ConvertTo-Json -Depth 6|Set-Content -LiteralPath $evidence -Encoding utf8
+} catch {
+    $steps.Add([pscustomobject]@{test=$step;result='FAIL';error=$_.Exception.Message})
+    [pscustomobject]@{status='FAIL';optional_cache_wire=$cacheOutcome;optional_devtools_association=$devtoolsOutcome;steps=$steps.ToArray()}|ConvertTo-Json -Depth 6|Set-Content -LiteralPath $evidence -Encoding utf8
+    throw
+} finally {
+    foreach ($proc in $runs) {
+        $proc.Refresh()
+        if (!$proc.HasExited) {
+            [void]$proc.CloseMainWindow()
+            if (!$proc.WaitForExit(10000)) { Stop-Process -InputObject $proc -Force -ErrorAction SilentlyContinue }
+        }
+        $proc.Dispose()
+    }
+}

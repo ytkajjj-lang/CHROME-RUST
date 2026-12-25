@@ -159,6 +159,136 @@ public static class ChromeRustQaWin32
             throw new InvalidOperationException("Owned top-level count unavailable");
         return count;
     }
+    // Privacy QA uses only fixed native commands in the owned process and
+    // exact local fixture pages. Never send global input or inspect DOM/data.
+    public static void OpenPrivacyCategory(IntPtr root,uint owner) {
+        if(!SettingsPanelOpen(root,owner)) throw new InvalidOperationException("Settings panel is not visible");
+        IntPtr child=GetDlgItem(root,51);
+        CheckChild(root,owner,child,"BUTTON");
+        string caption=ReadText(child);
+        if(caption=="Раздел Защита (выбран)") return;
+        if(caption!="Раздел Защита") throw new InvalidOperationException("Unexpected privacy category caption");
+        Send(child,BmClick,0,IntPtr.Zero);
+    }
+    public static bool PrivacyCategoryReady(IntPtr root,uint owner) {
+        if(!SettingsPanelOpen(root,owner)) return false;
+        IntPtr category=GetDlgItem(root,51);
+        CheckChild(root,owner,category,"BUTTON");
+        if(ReadText(category)!="Раздел Защита (выбран)") return false;
+        IntPtr child=GetDlgItem(root,94);
+        return Owned(child,owner)&&GetParent(child)==root&&IsWindowVisible(child)&&IsWindowEnabled(child)&&
+            ClassName(child).Equals("BUTTON",StringComparison.OrdinalIgnoreCase)&&
+            ReadText(child)=="Удалить файлы cookies этого браузера (с подтверждением)";
+    }
+    public static void PostPrivacyAction(IntPtr root,uint owner,string kind) {
+        if(!PrivacyCategoryReady(root,owner)) throw new InvalidOperationException("Privacy category not ready");
+        Uri url;
+        if(!Uri.TryCreate(Address(root,owner),UriKind.Absolute,out url)||url.Scheme!="http"||url.Host!="127.0.0.1"||
+           !String.IsNullOrEmpty(url.UserInfo)||!String.IsNullOrEmpty(url.Query)||!String.IsNullOrEmpty(url.Fragment)||
+           !(url.AbsolutePath=="/one"||url.AbsolutePath=="/history-error"||
+             System.Text.RegularExpressions.Regex.IsMatch(url.AbsolutePath,@"^/privacy-(read-[ab]|cache-[123])$")))
+            throw new InvalidOperationException("Only the owned local privacy fixture page is allowed");
+        int id;string caption;
+        if(kind=="connection") {id=93;caption="Показать информацию о защите текущей страницы";}
+        else if(kind=="cookies") {id=94;caption="Удалить файлы cookies этого браузера (с подтверждением)";}
+        else if(kind=="cache") {id=95;caption="Очистить HTTP-кэш этого браузера (с подтверждением)";}
+        else if(kind=="devtools") {id=96;caption="Открыть средства разработчика текущей страницы";}
+        else throw new InvalidOperationException("Unexpected privacy QA action");
+        IntPtr child=GetDlgItem(root,id);
+        CheckChild(root,owner,child,"BUTTON");
+        if(ReadText(child)!=caption) throw new InvalidOperationException("Unexpected privacy action caption");
+        if(!PostMessage(child,BmClick,UIntPtr.Zero,IntPtr.Zero)) throw new InvalidOperationException("Posting native privacy command failed");
+    }
+    static IntPtr PrivacyDialog(IntPtr root,uint owner,string caption) {
+        CheckHost(root,owner);
+        IntPtr dialog=GetWindow(root,GwEnabledPopup);
+        if(dialog==IntPtr.Zero||dialog==root) return IntPtr.Zero;
+        if(!Owned(dialog,owner)||GetWindow(dialog,GwOwner)!=root||ClassName(dialog)!="#32770"||
+           !IsWindowVisible(dialog)||ReadText(dialog)!=caption)
+            throw new InvalidOperationException("Unexpected owned modal; not accepted");
+        return dialog;
+    }
+    static bool PrivacyDialogText(IntPtr dialog,uint owner,string[] exactTexts) {
+        var seen=new HashSet<IntPtr>();
+        for(IntPtr child=GetWindow(dialog,GwChild);child!=IntPtr.Zero&&seen.Add(child)&&seen.Count<=64;child=GetWindow(child,GwNext)) {
+            if(GetParent(child)!=dialog||!Owned(child,owner)||!ClassName(child).Equals("STATIC",StringComparison.OrdinalIgnoreCase)) continue;
+            string text=ReadText(child).Replace("\r\n","\n");
+            foreach(string expected in exactTexts) if(text==expected) return true;
+        }
+        return false;
+    }
+    static void PressOwnedPrivacyDialog(IntPtr root,uint owner,IntPtr dialog,int id) {
+        IntPtr button=GetDlgItem(dialog,id);
+        if(!Owned(dialog,owner)||GetWindow(dialog,GwOwner)!=root||!Owned(button,owner)||GetParent(button)!=dialog||
+           !IsWindowVisible(button)||!IsWindowEnabled(button)||!ClassName(button).Equals("BUTTON",StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Expected exact owned dialog button");
+        if(!PostMessage(button,BmClick,UIntPtr.Zero,IntPtr.Zero)) throw new InvalidOperationException("Posting privacy modal response failed");
+    }
+    public static bool ConfirmOwnedPrivacy(IntPtr root,uint owner,string kind,bool confirm) {
+        string expected;
+        if(kind=="cookies") expected="Удалить все cookies ТОЛЬКО текущего профиля Chrome-Rust? Некоторые сайты потребуют повторный вход. Закладки, история, загрузки и другие данные не очищаются; открытые страницы могут создать cookies снова.";
+        else if(kind=="cache") expected="Очистить только HTTP-кэш текущего профиля Chrome-Rust? Cookies, закладки, история, загрузки, IndexedDB и service workers не удаляются.";
+        else throw new InvalidOperationException("Unexpected privacy confirmation type");
+        IntPtr dialog=PrivacyDialog(root,owner,"Chrome-Rust");
+        if(dialog==IntPtr.Zero) return false;
+        if(!PrivacyDialogText(dialog,owner,new[]{expected})) throw new InvalidOperationException("Wrong privacy confirmation; not clicked");
+        PressOwnedPrivacyDialog(root,owner,dialog,confirm?6:7); // IDYES / IDNO
+        return true;
+    }
+    public static bool DismissConnectionDiagnostic(IntPtr root,uint owner,string expectedUrl,bool neutral) {
+        Uri uri;
+        if(!Uri.TryCreate(expectedUrl,UriKind.Absolute,out uri)||uri.Host!="127.0.0.1"||uri.Scheme!="http"||
+           !String.IsNullOrEmpty(uri.UserInfo)||!String.IsNullOrEmpty(uri.Query)||!String.IsNullOrEmpty(uri.Fragment)||
+           (neutral?uri.AbsolutePath!="/history-error":uri.AbsolutePath!="/one"))
+            throw new InvalidOperationException("Unexpected connection fixture identity");
+        IntPtr dialog=PrivacyDialog(root,owner,"Chrome-Rust — сведения о соединении");
+        if(dialog==IntPtr.Zero) return false;
+        const string suffix="\nHTTP: соединение не зашифровано TLS.\nЭто снимок состояния соединения, а не проверка безопасности сайта, файлов или репутации.";
+        string origin=uri.GetLeftPart(UriPartial.Authority);
+        string[] exact=neutral?new[]{"Соединение текущего документа ещё не подтверждено CEF. Это не проверка репутации сайта."}:
+            new[]{"Сайт: "+origin+suffix,"Сайт: "+uri.Authority+suffix,"Сайт: "+origin+"/"+suffix};
+        if(!PrivacyDialogText(dialog,owner,exact)) throw new InvalidOperationException("Unexpected origin/transport diagnostic; not dismissed automatically");
+        PressOwnedPrivacyDialog(root,owner,dialog,1); // IDOK
+        return true;
+    }
+    public static bool PrivacyModalClosed(IntPtr root,uint owner) {
+        CheckHost(root,owner);
+        IntPtr popup=GetWindow(root,GwEnabledPopup);
+        return IsWindowEnabled(root)&&(popup==root||popup==IntPtr.Zero);
+    }
+    // Best-effort DevTools association: accept only the standard owned window
+    // caption containing the exact /one fixture URL. Otherwise no action/claim.
+    public static IntPtr FindFixtureDevTools(IntPtr root,uint owner,string expectedUrl) {
+        CheckHost(root,owner);
+        Uri uri;
+        if(!Uri.TryCreate(expectedUrl,UriKind.Absolute,out uri)||uri.Scheme!="http"||uri.Host!="127.0.0.1"||
+           uri.AbsolutePath!="/one"||!String.IsNullOrEmpty(uri.UserInfo)||!String.IsNullOrEmpty(uri.Query)||!String.IsNullOrEmpty(uri.Fragment))
+            throw new InvalidOperationException("Unexpected DevTools fixture URL");
+        var found=new List<IntPtr>();
+        if(!EnumWindows(delegate(IntPtr hwnd,IntPtr unused) {
+            uint actual;
+            if(hwnd==root||GetWindowThreadProcessId(hwnd,out actual)==0||actual!=owner||!Owned(hwnd,owner)||!IsWindowVisible(hwnd)) return true;
+            string cls=ClassName(hwnd);
+            if(cls!="Chrome_WidgetWin_1"&&cls!="CefBrowserWindow") return true;
+            string caption;
+            try { caption=ReadText(hwnd); }
+            catch(InvalidOperationException) { return true; } // no claim for hung/closed popup
+            if(caption=="DevTools - "+expectedUrl||caption=="Developer Tools - "+expectedUrl) found.Add(hwnd);
+            return true;
+        },IntPtr.Zero)) throw new InvalidOperationException("Owned DevTools check unavailable");
+        if(found.Count>1) throw new InvalidOperationException("Ambiguous owned fixture inspector");
+        return found.Count==1?found[0]:IntPtr.Zero;
+    }
+    public static void CloseFixtureDevTools(IntPtr root,uint owner,string expectedUrl,IntPtr inspector) {
+        if(inspector==IntPtr.Zero||FindFixtureDevTools(root,owner,expectedUrl)!=inspector)
+            throw new InvalidOperationException("Owned inspector identity changed");
+        if(!PostMessage(inspector,0x0010,UIntPtr.Zero,IntPtr.Zero)) throw new InvalidOperationException("Inspector normal close request failed");
+    }
+    public static void ClosePrivacyHost(IntPtr root,uint owner) {
+        CheckHost(root,owner);
+        if(!IsWindowEnabled(root)) throw new InvalidOperationException("Unexpected modal before normal close");
+        if(!PostMessage(root,0x0010,UIntPtr.Zero,IntPtr.Zero)) throw new InvalidOperationException("Host normal close request failed");
+    }
     public static void ClickStatic(IntPtr root, uint owner, int id)
     {
         if (id != 15 && id != 16 && id != 19)
@@ -214,8 +344,8 @@ public static class ChromeRustQaWin32
         IntPtr child=SettingsControl(root,owner,35,"BUTTON");
         CheckChild(root,owner,child,"BUTTON");
         string text=ReadText(child);
-        if(text!="Автоматическая проверка обновлений при запуске: выключена" &&
-           text!="Автоматическая проверка обновлений при запуске: включена")
+        if(text!="Проверять новые версии браузера при запуске (без скачивания/установки): выключено" &&
+           text!="Проверять новые версии браузера при запуске (без скачивания/установки): включено")
             throw new InvalidOperationException("Unexpected startup check caption");
         return text;
     }
@@ -235,12 +365,63 @@ public static class ChromeRustQaWin32
         IntPtr child=SettingsControl(root,owner,kind=="check"?34:35,"BUTTON");
         CheckChild(root,owner,child,"BUTTON");
         string caption=ReadText(child);
-        if((kind=="check" && caption!="Проверить обновления")||
-           (kind=="enable" && caption!="Автоматическая проверка обновлений при запуске: выключена")||
-           (kind=="disable" && caption!="Автоматическая проверка обновлений при запуске: включена"))
+        if((kind=="check" && caption!="Проверить новую beta браузера")||
+           (kind=="enable" && caption!="Проверять новые версии браузера при запуске (без скачивания/установки): выключено")||
+           (kind=="disable" && caption!="Проверять новые версии браузера при запуске (без скачивания/установки): включено"))
             throw new InvalidOperationException("Settings action state mismatch");
         if(!PostMessage(child,BmClick,UIntPtr.Zero,IntPtr.Zero))
             throw new InvalidOperationException("Could not post exact settings command");
+    }
+    // Beta.5 local Settings editor. These helpers address only the named
+    // controls of the disposable process, never the active system window.
+    static IntPtr Beta5EditorControl(IntPtr root,uint owner,int id,string expectedClass) {
+        if(!SettingsPanelOpen(root,owner)) throw new InvalidOperationException("Settings panel is not visible");
+        IntPtr child=GetDlgItem(root,id);
+        CheckChild(root,owner,child,expectedClass);
+        return child;
+    }
+    public static void ClickBeta5Editor(IntPtr root,uint owner,int id) {
+        string expected;
+        switch(id) {
+            case 49: expected="Раздел Поиск"; break;
+            case 50: expected="Раздел Оформление"; break;
+            case 54: expected="Google (www.google.com)"; break;
+            case 58: expected="Применить свой поисковик (без запроса к сети)"; break;
+            case 62: expected="Подготовить светлую тему"; break;
+            case 63: expected="Временный предпросмотр темы"; break;
+            case 64: expected="Применить и сохранить тему"; break;
+            case 65: expected="Отменить изменения и восстановить сохранённую тему"; break;
+            default: throw new InvalidOperationException("Only scoped Settings editor actions allowed");
+        }
+        IntPtr child=Beta5EditorControl(root,owner,id,"BUTTON");
+        string caption=ReadText(child);
+        if(caption!=expected && !((id==49||id==50||id==54)&&caption==expected+" (выбран)"))
+            throw new InvalidOperationException("Unexpected settings editor caption: "+id);
+        Send(child,BmClick,0,IntPtr.Zero);
+    }
+    public static bool Beta5EditorVisible(IntPtr root,uint owner,int id) {
+        string cls=id==52?"STATIC":id==57||id==69?"EDIT":"BUTTON";
+        if(id!=52 && id!=57 && id!=69 && id!=58 && id!=62 && id!=63 && id!=64 && id!=65)
+            throw new InvalidOperationException("Unexpected editor visibility control");
+        if(!SettingsPanelOpen(root,owner)) return false;
+        IntPtr child=GetDlgItem(root,id);
+        if(!Owned(child,owner)||GetParent(child)!=root||!ClassName(child).Equals(cls,StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Unexpected editor visibility ownership/class");
+        return IsWindowVisible(child) && IsWindowEnabled(child);
+    }
+    public static string Beta5EditorText(IntPtr root,uint owner,int id) {
+        if(id!=52 && id!=57 && id!=69) throw new InvalidOperationException("Unexpected settings editor text control");
+        return ReadText(Beta5EditorControl(root,owner,id,id==52?"STATIC":"EDIT"));
+    }
+    public static void SetBeta5EditorFixture(IntPtr root,uint owner,int id,string text) {
+        // Never send a URL to the address editor. Search configuration here is
+        // for an inert example domain and no query will be submitted.
+        if(!((id==57&&(text=="http://search.example.org/find?q={query}"||text=="https://search.example.org/find?q={query}")) || (id==69&&text=="#F5F7FA00")))
+            throw new InvalidOperationException("Only exact inert settings fixtures allowed");
+        IntPtr child=Beta5EditorControl(root,owner,id,"EDIT");
+        UIntPtr result;
+        if(SetTextMessage(child,WmSetText,UIntPtr.Zero,text,AbortIfHung|Block|ErrorOnExit,TimeoutMs,out result)==IntPtr.Zero || result==UIntPtr.Zero || ReadText(child)!=text)
+            throw new InvalidOperationException("Owned Settings edit did not accept exact fixture");
     }
     public static bool ConfirmOwnedUpdateOptIn(IntPtr root,uint owner) {
         const string expected="Разрешить при запуске проверять публичные beta-релизы Chrome-Rust на GitHub? Проверка не входит в аккаунт, не скачивает и не запускает установщик.";

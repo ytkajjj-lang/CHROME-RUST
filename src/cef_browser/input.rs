@@ -19,7 +19,7 @@ wrap_input_handler! {
             // consumed on normal pages (their own Escape behavior still works).
             if event.windows_key_code == 0x1b && !ctrl && !shift && !alt && !repeat
                 && let Some(state) = ui_state(self.key) { state.command(Command::ExitFullscreen); }
-            let Some(command) = shortcut(event.windows_key_code, ctrl, shift, alt) else { return 0; };
+            let Some(command) = crate::app_types::keymap::command(event.windows_key_code as usize,ctrl,shift,alt,false,true) else { return 0; };
             if !repeat
                 && let Some(state) = ui_state(self.key) { state.command(command); }
             1
@@ -27,76 +27,11 @@ wrap_input_handler! {
     }
 }
 
-fn shortcut(key: i32, ctrl: bool, shift: bool, alt: bool) -> Option<Command> {
-    match (key, ctrl, shift, alt) {
-        (0x54, true, false, false) => Some(Command::NewTab),
-        (0x54, true, true, false) => Some(Command::ReopenTab),
-        (0x57, true, false, false) => Some(Command::CloseActive),
-        (0x4c, true, false, false) | (0x75, false, false, false) => Some(Command::FocusAddress),
-        (0x09, true, false, false) => Some(Command::NextTab),
-        (0x09, true, true, false) => Some(Command::PreviousTab),
-        (0x52, true, false, false) | (0x74, false, false, false) => Some(Command::Reload),
-        (0x25, false, false, true) => Some(Command::Back),
-        (0x27, false, false, true) => Some(Command::Forward),
-        (0x4a, true, false, false) => Some(Command::ToggleDownloads),
-        (0xbc, true, false, false) => Some(Command::ToggleSettings),
-        (0x48, true, false, false) => Some(Command::ToggleHistory),
-        (0x47, true, true, false) => Some(Command::ShowGpuStatus),
-        (0x44, true, false, false) => Some(Command::ToggleBookmark),
-        (0x42, true, false, false) => Some(Command::ToggleBookmarks),
-        (0x7a, false, false, false) => Some(Command::ToggleFullscreen),
-        _ => None,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn shortcut_modifiers_are_exact() {
-        assert!(matches!(
-            shortcut(0x54, true, false, false),
-            Some(Command::NewTab)
-        ));
-        assert!(matches!(
-            shortcut(0x54, true, true, false),
-            Some(Command::ReopenTab)
-        ));
-        assert!(matches!(
-            shortcut(0x48, true, false, false),
-            Some(Command::ToggleHistory)
-        ));
-        assert!(shortcut(0x48, true, true, false).is_none());
-        assert!(matches!(
-            shortcut(0x47, true, true, false),
-            Some(Command::ShowGpuStatus)
-        ));
-        // Only Ctrl+Shift+G, never a normal page input or Alt combination.
-        for ctrl in [false, true] {
-            for shift in [false, true] {
-                for alt in [false, true] {
-                    assert_eq!(
-                        matches!(
-                            shortcut(0x47, ctrl, shift, alt),
-                            Some(Command::ShowGpuStatus)
-                        ),
-                        ctrl && shift && !alt
-                    );
-                }
-            }
+wrap_focus_handler! {
+    pub(super) struct TabFocus { key: TabKey }
+    impl FocusHandler {
+        fn on_take_focus(&self, _browser: Option<&mut Browser>, next: i32) {
+            if let Some(state)=ui_state(self.key) { state.send(super::state::BrowserEvent::FocusBoundary {id:self.key.id,generation:self.key.generation,reverse:next==0}); }
         }
-        // In CEF content, Ctrl+L and F6 transfer focus to the host address
-        // editor. The native chrome handles F6 back to content separately.
-        assert!(matches!(
-            shortcut(0x4c, true, false, false),
-            Some(Command::FocusAddress)
-        ));
-        assert!(matches!(
-            shortcut(0x75, false, false, false),
-            Some(Command::FocusAddress)
-        ));
-        assert!(shortcut(0x75, true, false, false).is_none());
-        assert!(shortcut(0x54, true, false, true).is_none());
-        assert!(shortcut(0x54, false, false, false).is_none());
     }
 }

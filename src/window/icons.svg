@@ -1,77 +1,77 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
-  <!-- Original Chrome-Rust stroke symbols. Runtime GDI draws these same coordinates. -->
-  <symbol id="Back" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="square" stroke-linejoin="miter">
+  <!-- Original Chrome-Rust stroke symbols. Runtime supersampling uses these same paths and rounded strokes. -->
+  <symbol id="Back" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">
     <path d="M13 8 L3 8"/>
     <path d="M7 4 L3 8 L7 12"/>
   </symbol>
-  <symbol id="Forward" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="square" stroke-linejoin="miter">
+  <symbol id="Forward" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">
     <path d="M3 8 L13 8"/>
     <path d="M9 4 L13 8 L9 12"/>
   </symbol>
-  <symbol id="Refresh" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="square" stroke-linejoin="miter">
+  <symbol id="Refresh" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">
     <path d="M13 5 L11 3 L8 2 L5 3 L3 5 L2 8 L3 11 L5 13 L8 14 L11 13 L13 11"/>
     <path d="M13 2 L13 6 L9 6"/>
   </symbol>
-  <symbol id="Plus" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="square" stroke-linejoin="miter">
+  <symbol id="Plus" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">
     <path d="M8 3 L8 13"/>
     <path d="M3 8 L13 8"/>
   </symbol>
-  <symbol id="Close" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="square" stroke-linejoin="miter">
+  <symbol id="Close" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">
     <path d="M4 4 L12 12"/>
     <path d="M4 12 L12 4"/>
   </symbol>
-  <symbol id="Star" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="square" stroke-linejoin="miter">
+  <symbol id="Star" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">
     <path d="M8 2 L10 6 L15 6 L11 9 L12 14 L8 11 L4 14 L5 9 L1 6 L6 6 L8 2"/>
   </symbol>
-  <symbol id="Bookmarks" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="square" stroke-linejoin="miter">
+  <symbol id="Bookmarks" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">
     <path d="M3 3 L3 13 L7 10 L11 13 L11 3 L3 3"/>
     <path d="M13 4 L13 12"/>
   </symbol>
-  <symbol id="Downloads" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="square" stroke-linejoin="miter">
+  <symbol id="Downloads" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">
     <path d="M8 2 L8 10"/>
     <path d="M4 6 L8 10 L12 6"/>
     <path d="M3 11 L3 14 L13 14 L13 11"/>
   </symbol>
-  <symbol id="Fullscreen" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="square" stroke-linejoin="miter">
+  <symbol id="Fullscreen" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">
     <path d="M2 6 L2 2 L6 2"/>
     <path d="M10 2 L14 2 L14 6"/>
     <path d="M14 10 L14 14 L10 14"/>
     <path d="M6 14 L2 14 L2 10"/>
   </symbol>
-  <symbol id="Previous" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="square" stroke-linejoin="miter">
+  <symbol id="Previous" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">
     <path d="M10 3 L5 8 L10 13"/>
   </symbol>
-  <symbol id="Next" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="square" stroke-linejoin="miter">
+  <symbol id="Next" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">
     <path d="M6 3 L11 8 L6 13"/>
   </symbol>
-  <symbol id="Up" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="square" stroke-linejoin="miter">
+  <symbol id="Up" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">
     <path d="M3 10 L8 5 L13 10"/>
   </symbol>
-  <symbol id="Down" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="square" stroke-linejoin="miter">
+  <symbol id="Down" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">
     <path d="M3 6 L8 11 L13 6"/>
   </symbol>
-  <symbol id="History" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="square" stroke-linejoin="miter">
+  <symbol id="History" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">
     <path d="M3 5 L5 3 L8 2 L11 3 L13 5 L14 8 L13 11 L11 13 L8 14 L5 13 L3 11 L2 8"/>
     <path d="M2 3 L2 6 L5 6"/>
     <path d="M8 4 L8 8 L11 10"/>
   </symbol>
-  <symbol id="Shield" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="square" stroke-linejoin="miter">
+  <symbol id="Shield" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">
     <path d="M8 2 L14 4 L14 8 L13 11 L8 15 L3 11 L2 8 L2 4 L8 2"/>
     <path d="M5 8 L11 8"/>
   </symbol>
-  <symbol id="Exception" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="square" stroke-linejoin="miter">
+  <symbol id="Exception" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">
     <path d="M8 2 L14 4 L14 8 L13 11 L8 15 L3 11 L2 8 L2 4 L8 2"/>
     <path d="M5 8 L7 10 L11 6"/>
   </symbol>
-  <symbol id="Sleep" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="square" stroke-linejoin="miter">
+  <symbol id="Sleep" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">
     <path d="M10 2 L7 3 L5 5 L5 8 L7 11 L10 12 L13 11 L14 10 L12 13 L9 14 L6 13 L3 11 L2 8 L3 5 L6 2 L10 2"/>
   </symbol>
-  <symbol id="Audio" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="square" stroke-linejoin="miter">
+  <symbol id="Audio" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">
     <path d="M2 6 L5 6 L9 3 L9 13 L5 10 L2 10 L2 6"/>
     <path d="M11 5 L13 8 L11 11"/>
     <path d="M13 3 L15 8 L13 13"/>
   </symbol>
-  <symbol id="Gear" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="square" stroke-linejoin="miter">
+  <symbol id="Gear" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">
     <path d="M6 2 L10 2 L10 4 L12 5 L14 4 L15 7 L13 8 L13 9 L15 10 L14 13 L12 12 L10 13 L10 15 L6 15 L6 13 L4 12 L2 13 L1 10 L3 9 L3 8 L1 7 L2 4 L4 5 L6 4 L6 2"/>
     <path d="M8 5 L10 6 L11 8 L10 10 L8 11 L6 10 L5 8 L6 6 L8 5"/>
   </symbol>

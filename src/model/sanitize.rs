@@ -113,18 +113,7 @@ pub(super) fn sanitized_preferences(prefs: &Preferences) -> Preferences {
         .ad_block_exceptions
         .iter()
         .filter_map(|raw| {
-            let raw = raw.trim().trim_end_matches('.');
-            if raw.is_empty()
-                || raw.len() > 253
-                || raw.chars().any(|c| c.is_control() || c.is_whitespace())
-                || raw.contains(['@', '/', '\\', '?', '#', '%'])
-            {
-                return None;
-            }
-            let host = url::Host::parse(raw).ok()?.to_string().to_ascii_lowercase();
-            if host.is_empty() || host.len() > 253 {
-                return None;
-            }
+            let host = crate::navigation::exact_host(raw.trim())?;
             seen.insert(host.clone()).then_some(host)
         })
         .take(MAX_EXCEPTIONS)
@@ -134,5 +123,7 @@ pub(super) fn sanitized_preferences(prefs: &Preferences) -> Preferences {
         history_enabled: prefs.history_enabled,
         check_updates_on_start: prefs.check_updates_on_start,
         ad_block_exceptions,
+        search_provider: prefs.search_provider.clone(),
+        theme: prefs.theme,
     }
 }

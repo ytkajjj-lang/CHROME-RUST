@@ -86,40 +86,50 @@ fn icon_for(id: usize, role: Role) -> Option<Icon> {
         _ => return None,
     })
 }
-fn draw_icon(dc: Handle, r: RECT, dpi: u32, icon: Icon, color: u32) -> bool {
-    let side = layout::scale(dpi, 18)
-        .min((r.right - r.left - 2).max(0))
-        .min((r.bottom - r.top - 2).max(0));
+fn draw_icon(dc: Handle, r: RECT, dpi: u32, icon: Icon, color: u32, background: u32) -> bool {
+    use windows::Win32::Graphics::Gdi::{
+        BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, HDC, SetDIBitsToDevice,
+    };
+    // Use real cached subpixel rasterization, not aliased one-pixel GDI strokes.
+    // The bitmap is blended against this button's solid visual-state background.
+    let side = layout::scale(dpi, 20)
+        .min((r.right - r.left - 4).max(0))
+        .min((r.bottom - r.top - 4).max(0))
+        .min(96);
     if side < 6 {
         return false;
     }
     let cx = r.left + (r.right - r.left - side) / 2;
     let cy = r.top + (r.bottom - r.top - side) / 2;
+    let pixels = visual::glyph_bitmap(icon, side as u32, color, background);
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: side,
+            biHeight: -side,
+            biPlanes: 1,
+            biBitCount: 32,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    // Same-size top-down solid BGRA DIB: no resampling, no alpha window,
+    // no per repaint brush/pen allocation. Native failure keeps caption fallback.
     unsafe {
-        let pen = CreatePen(0, layout::scale(dpi, 1).max(1), color);
-        if pen.is_null() {
-            return false;
-        }
-        let old = SelectObject(dc, pen);
-        if old.is_null() || old as isize == -1 {
-            DeleteObject(pen);
-            return false;
-        }
-        // Normalized paths have at most 32 points, so no heap allocation per stroke.
-        for stroke in visual::icon_strokes(icon) {
-            let mut points = [Point::default(); 32];
-            if stroke.len() > points.len() {
-                continue;
-            }
-            for (p, &(x, y)) in points.iter_mut().zip(stroke.iter()) {
-                p.x = cx + (x * side + 8) / 16;
-                p.y = cy + (y * side + 8) / 16;
-            }
-            Polyline(dc, points.as_ptr(), stroke.len() as i32);
-        }
-        SelectObject(dc, old);
-        DeleteObject(pen);
-        true
+        SetDIBitsToDevice(
+            HDC(dc),
+            cx,
+            cy,
+            side as u32,
+            side as u32,
+            0,
+            0,
+            0,
+            side as u32,
+            pixels.as_ptr().cast(),
+            &info,
+            DIB_RGB_COLORS,
+        ) == side
     }
 }
 
@@ -135,7 +145,7 @@ impl State {
     pub(super) fn paint_chrome(&self, dc: Handle) {
         let client = rect(self.hwnd.get());
         unsafe {
-            FillRect(dc, &client, self.bg);
+            FillRect(dc, &client, self.bg.get());
         }
         if self.full.get() {
             return;
@@ -144,9 +154,10 @@ impl State {
         if saved == 0 {
             return;
         }
+        let palette = self.palette.get();
         let geometry = self.geometry();
         let toolbar = bounds(geometry.toolbar);
-        fill_color(dc, &toolbar, visual::TOOLBAR);
+        fill_color(dc, &toolbar, palette.toolbar().colorref());
         let view = bounds(geometry.viewport);
         let seam = self.scale(1).max(1);
         fill_color(
@@ -157,7 +168,7 @@ impl State {
                 right: client.right,
                 bottom: view.top,
             },
-            visual::DIVIDER,
+            palette.divider().colorref(),
         );
         fill_color(
             dc,
@@ -167,7 +178,7 @@ impl State {
                 right: client.right,
                 bottom: (view.bottom + seam).min(client.bottom),
             },
-            visual::DIVIDER,
+            palette.divider().colorref(),
         );
         if self.panel.get() != Panel::None {
             fill_color(
@@ -178,7 +189,7 @@ impl State {
                     right: (view.right + seam).min(client.right),
                     bottom: view.bottom,
                 },
-                visual::DIVIDER,
+                palette.divider().colorref(),
             );
         }
         let shell = bounds(geometry.address_shell);
@@ -187,11 +198,11 @@ impl State {
             dc,
             &shell,
             self.scale(13),
-            Some(CONTROL),
+            Some(palette.control().colorref()),
             if focused {
-                visual::ACCENT
+                palette.accent().colorref()
             } else {
-                visual::DIVIDER
+                palette.divider().colorref()
             },
         );
         unsafe {
@@ -224,9 +235,7 @@ impl State {
             | ID_HISTORY_CLEAR
             | ID_BOOKMARK_PAGE_PREV
             | ID_BOOKMARK_PAGE_NEXT => Role::PanelAction,
-            ID_SETTINGS_CHECK | ID_SETTINGS_AUTO | ID_SETTINGS_RELEASE | ID_SETTINGS_GPU => {
-                Role::PanelLabel
-            }
+            _ if settings::button_role(id) => Role::PanelLabel,
             _ if id >= FIRST_DYNAMIC => {
                 if self
                     .panel_rows
@@ -241,6 +250,7 @@ impl State {
             }
             _ => Role::Toolbar,
         });
+        let palette = self.palette.get();
         let style = button_style(
             role,
             Flags {
@@ -250,11 +260,12 @@ impl State {
                 focused: item.state & ODS_FOCUS != 0,
                 disabled: item.state & ODS_DISABLED != 0,
             },
+            &palette,
         );
         let saved = unsafe { SaveDC(item.dc) };
         if saved == 0 {
             unsafe {
-                FillRect(item.dc, &item.rect, self.bg);
+                FillRect(item.dc, &item.rect, self.bg.get());
             }
             return;
         }
@@ -270,29 +281,20 @@ impl State {
         if style.indicator {
             let mut line = item.rect;
             line.top = (line.bottom - self.scale(2).max(1)).max(line.top);
-            fill_color(item.dc, &line, visual::ACCENT);
+            fill_color(item.dc, &line, palette.accent().colorref());
         }
-        let drawn = icon_for(id, role)
-            .is_some_and(|icon| draw_icon(item.dc, item.rect, self.dpi.get(), icon, style.text));
+        let icon_background = style.fill.unwrap_or(style.base);
+        let drawn = icon_for(id, role).is_some_and(|icon| {
+            draw_icon(
+                item.dc,
+                item.rect,
+                self.dpi.get(),
+                icon,
+                style.text,
+                icon_background,
+            )
+        });
         if !drawn {
-            let audible = role == Role::TabTitle
-                && self
-                    .tabs
-                    .borrow()
-                    .iter()
-                    .any(|t| t.hwnd == item.hwnd && t.audible);
-            let audio_indent = if audible {
-                let mut region = item.rect;
-                region.left += self.scale(5);
-                region.right = (region.left + self.scale(18)).min(region.right);
-                if draw_icon(item.dc, region, self.dpi.get(), Icon::Audio, visual::ACCENT) {
-                    self.scale(20)
-                } else {
-                    0
-                }
-            } else {
-                0
-            };
             unsafe {
                 SetBkMode(item.dc, 1);
                 SetTextColor(item.dc, style.text);
@@ -305,7 +307,7 @@ impl State {
                     self.scale(3)
                 };
                 let pad = pad.min((r.right - r.left).max(0) / 3);
-                r.left += pad + audio_indent;
+                r.left += pad;
                 r.right -= pad;
                 r.left = r.left.min(r.right);
                 DrawTextW(
@@ -323,7 +325,7 @@ impl State {
                 &inset(item.rect, self.scale(2)),
                 self.scale(6),
                 None,
-                visual::ACCENT,
+                palette.accent().colorref(),
             );
         }
         unsafe {

@@ -104,6 +104,14 @@ fn decode_preferences<'de, D: Deserializer<'de>>(d: D) -> Result<Preferences, D:
             .get("ad_block_enabled")
             .and_then(Value::as_bool)
             .unwrap_or_default(),
+        search_provider: value
+            .get("search_provider")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default(),
+        theme: value
+            .get("theme")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default(),
         ad_block_exceptions: rows
             .iter()
             .filter_map(Value::as_str)
@@ -192,7 +200,7 @@ impl Model {
                 selected = Some((distance, tabs.len()));
             }
             tabs.push(SavedTab {
-                title: safe_title(&tab.title, &tab.url, &url),
+                title: tab.persistent_title(&url),
                 url,
             });
         }

@@ -28,7 +28,40 @@ pub(super) fn scale(dpi: u32, dip: i32) -> i32 {
     ((i64::from(dpi) * i64::from(dip) + 48) / 96) as i32
 }
 
-#[derive(Clone, Copy, Debug)]
+/// Last successful placement of a native child HWND. Hidden children retain no
+/// trusted rectangle: on reactivation they are positioned for the current DPI.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum ChildPlacement {
+    #[default]
+    Unknown,
+    Hidden,
+    Shown(BoxPx),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ChildChange {
+    pub rect: Option<BoxPx>,
+    pub visible: Option<bool>,
+}
+impl ChildPlacement {
+    pub(super) fn plan(self, requested: Self) -> Option<ChildChange> {
+        if self == requested {
+            return None;
+        }
+        match requested {
+            Self::Unknown => None,
+            Self::Hidden => Some(ChildChange {
+                rect: None,
+                visible: Some(false),
+            }),
+            Self::Shown(rect) => Some(ChildChange {
+                rect: Some(rect),
+                visible: (!matches!(self, Self::Shown(_))).then_some(true),
+            }),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ChromeLayout {
     pub nav: [BoxPx; 3],
     pub address: BoxPx,

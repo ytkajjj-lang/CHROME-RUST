@@ -8,8 +8,12 @@
 use std::net::Ipv4Addr;
 use url::Url;
 
-#[cfg(any(windows, test))]
-pub(crate) mod home;
+pub mod home;
+mod search;
+pub use search::{
+    MAX_SEARCH_QUERY_UNITS, MAX_SEARCH_TEMPLATE_BYTES, SearchError, SearchField, SearchForm,
+    SearchProvider, SearchTemplate,
+};
 
 /// Поисковик по умолчанию. Запрос кодируется в UTF-8 (кириллица сохраняется).
 pub const SEARCH_BASE: &str = "https://ya.ru/search/?";
@@ -44,6 +48,10 @@ pub enum InputAction {
 ///
 /// Неизвестные схемы отклоняются и никогда не отправляются в ShellExecute.
 pub fn parse_input(input: &str) -> InputAction {
+    parse_input_with_provider(input, &SearchProvider::default())
+}
+
+pub fn parse_input_with_provider(input: &str, provider: &SearchProvider) -> InputAction {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return InputAction::Ignore;
@@ -110,21 +118,27 @@ pub fn parse_input(input: &str) -> InputAction {
         return rejected_file_path();
     }
 
-    search_action(trimmed)
+    search_action(trimmed, provider)
 }
 
 /// Строит поисковый URL с корректным UTF-8 percent-кодированием.
 pub fn search_url(query: &str) -> String {
-    let mut serializer = url::form_urlencoded::Serializer::new(String::new());
-    serializer.append_pair("text", query);
-    let encoded = serializer.finish();
-    format!("{SEARCH_BASE}{encoded}")
+    // Keep the original convenience API; the provider now owns the only URL
+    // builder. Invalid file/scheme/control input returns no navigable URL.
+    SearchProvider::default()
+        .search_url(query)
+        .unwrap_or_default()
 }
 
-fn search_action(query: &str) -> InputAction {
-    InputAction::Search {
-        query: query.to_string(),
-        url: search_url(query),
+fn search_action(query: &str, provider: &SearchProvider) -> InputAction {
+    match provider.search_url(query) {
+        Ok(url) => InputAction::Search {
+            query: query.to_string(),
+            url,
+        },
+        Err(error) => InputAction::Reject {
+            message: error.to_string(),
+        },
     }
 }
 
@@ -286,6 +300,7 @@ fn parse_host_without_scheme(s: &str) -> InputAction {
 }
 
 mod policy;
+pub(crate) use policy::exact_host;
 pub use policy::*;
 
 #[cfg(test)]

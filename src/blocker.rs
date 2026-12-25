@@ -1,4 +1,4 @@
-use crate::navigation::host_of;
+use crate::navigation::{exact_host, host_of};
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -50,7 +50,7 @@ impl Blocker {
         rules.enabled = enabled;
         rules.exceptions = exceptions
             .iter()
-            .filter_map(|s| exact_exception_host(s))
+            .filter_map(|s| exact_host(s))
             .take(1024)
             .collect();
     }
@@ -58,38 +58,35 @@ impl Blocker {
         self.0.read().is_ok_and(|r| r.enabled)
     }
     pub fn should_block(&self, request_uri: &str, page_uri: &str) -> bool {
+        let page = host_of(page_uri);
+        self.should_block_host(request_uri, page.as_deref())
+    }
+    /// IO callback receives the normalized main-page host (computed once on
+    /// navigation), not the full URL to parse for every candidate request.
+    pub(crate) fn should_block_host(&self, request_uri: &str, page: Option<&str>) -> bool {
         let Ok(rules) = self.0.read() else {
             return false;
         };
         if !rules.enabled {
             return false;
         }
-        let (Some(request), Some(page)) = (host_of(request_uri), host_of(page_uri)) else {
+        let (Some(request), Some(page)) = (host_of(request_uri), page) else {
             return false;
         };
-        // Exact host semantics avoid accidentally exempting unrelated tenants
-        // on a shared domain/public suffix. This optional filter is not AV.
-        if request == page || rules.exceptions.contains(&page) {
+        if request == page || rules.exceptions.contains(page) {
             return false;
         }
-        rules
-            .domains
-            .iter()
-            .any(|d| request == *d || request.strip_suffix(d).is_some_and(|p| p.ends_with('.')))
+        matches_domain(&rules.domains, &request)
     }
 }
-
-fn exact_exception_host(raw: &str) -> Option<String> {
-    let raw = raw.trim_end_matches('.');
-    if raw.is_empty()
-        || raw.len() > 253
-        || raw.chars().any(|c| c.is_control() || c.is_whitespace())
-        || raw.contains(['@', '/', '\\', '?', '#', '%'])
-    {
-        return None;
-    }
-    let host = url::Host::parse(raw).ok()?.to_string().to_ascii_lowercase();
-    (!host.is_empty() && host.len() <= 253).then_some(host)
+fn matches_domain(domains: &BTreeSet<String>, request: &str) -> bool {
+    // Exact match or a suffix after a literal label boundary. The former
+    // linear scan visited up to 512 rules per resource. Number of lookups is
+    // now bounded by labels in the request, independent of rule count.
+    domains.contains(request)
+        || request
+            .match_indices('.')
+            .any(|(i, _)| domains.contains(&request[i + 1..]))
 }
 
 fn domain_rule(raw: &str) -> Option<String> {
@@ -110,6 +107,25 @@ fn domain_rule(raw: &str) -> Option<String> {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn suffix_lookup_equals_original_rule_scan() {
+        use super::*;
+        let rules: BTreeSet<_> = (0..512).map(|i| format!("ad{i}.example.test")).collect();
+        for i in 0..600 {
+            for request in [
+                format!("ad{i}.example.test"),
+                format!("a.b.ad{i}.example.test"),
+                format!("notad{i}.example.test"),
+                format!("ad{i}.example.test.other"),
+            ] {
+                let old = rules.iter().any(|d| {
+                    request == *d || request.strip_suffix(d).is_some_and(|p| p.ends_with('.'))
+                });
+                assert_eq!(matches_domain(&rules, &request), old);
+                assert!(request.match_indices('.').count() + 1 < 8);
+            }
+        }
+    }
     use super::*;
     fn b() -> Blocker {
         Blocker(Arc::new(RwLock::new(Rules {

@@ -198,10 +198,10 @@ impl Transport for WinHttp {
         set_timeouts(&request, deadline)?;
         // Explicit identity encoding avoids transparent decompression and bounds raw bytes.
         let headers = match kind {
-            RequestKind::Metadata => {
+            RequestKind::Release => {
                 "Accept: application/vnd.github+json\r\nAccept-Encoding: identity\r\n"
             }
-            RequestKind::Sidecar => {
+            RequestKind::Channel | RequestKind::Sidecar => {
                 "Accept: text/plain, application/octet-stream\r\nAccept-Encoding: identity\r\n"
             }
         };

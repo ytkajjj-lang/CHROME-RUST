@@ -30,9 +30,13 @@ impl Window {
             return Err(Error::from_thread());
         }
         self.state.containers.borrow_mut().insert(id, hwnd);
-        if self.state.active.get() == Some(id) {
-            self.show_tab_container(id, true);
-        }
+        // Created without WS_VISIBLE. Attach it only after the exact CEF
+        // generation has completed creation. Never show an empty container.
+        self.state.forget_placement(hwnd);
+        self.state
+            .placements
+            .borrow_mut()
+            .insert(hwnd, layout::ChildPlacement::Hidden);
         Ok(HWND(hwnd))
     }
 
@@ -45,53 +49,65 @@ impl Window {
         }
     }
 
-    /// Showing one container always hides all siblings. No focus is taken from
-    /// the address editor; the engine's active-browser focus policy runs separately.
-    pub fn show_tab_container(&self, id: u64, visible: bool) {
-        let Some(hwnd) = self.tab_container(id) else {
-            return;
-        };
-        if visible {
-            let siblings: Vec<_> = self
-                .state
-                .containers
-                .borrow()
-                .iter()
-                .filter(|(other, _)| **other != id)
-                .map(|(_, value)| *value)
-                .collect();
-            // Win32 visibility changes can synchronously re-enter the host.
-            for sibling in siblings {
-                unsafe {
-                    if IsWindow(sibling) != 0 {
-                        ShowWindow(sibling, SW_HIDE);
-                    }
-                }
-            }
-            self.resize_tab_container(id);
-        }
-        unsafe {
-            ShowWindow(hwnd.0, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
+    /// Bind one exact engine child only after the App has accepted its live
+    /// generation. No enumeration or arbitrary HWND resizing.
+    pub fn bind_engine_child(&self, id: u64, child: HWND) {
+        if let Some(parent) = self.tab_container(id)
+            && !child.0.is_null()
+            && unsafe { IsWindow(child.0) != 0 && GetParent(child.0) == parent.0 }
+        {
+            self.state
+                .engine_children
+                .borrow_mut()
+                .insert(parent.0, child.0);
+            self.state.resize_engine_child(parent.0);
         }
     }
 
-    /// Sets the container's physical-pixel client placement. The engine is
-    /// responsible for sizing its own child widget to (0,0,width,height).
-    pub fn resize_tab_container(&self, id: u64) {
+    /// Showing one container always hides all siblings. No focus is taken from
+    /// the address editor; the engine's active-browser focus policy runs separately.
+    pub fn show_tab_container(&self, id: u64, visible: bool) -> bool {
         let Some(hwnd) = self.tab_container(id) else {
-            return;
+            return false;
         };
-        let r = self.viewport();
-        unsafe {
-            SetWindowPos(
+        if visible {
+            self.hide_tab_containers_except(Some(id));
+            if self.tab_container(id) != Some(hwnd) {
+                return false;
+            }
+            self.state.apply_placement(
                 hwnd.0,
-                NULL,
-                r.left,
-                r.top,
-                (r.right - r.left).max(0),
-                (r.bottom - r.top).max(0),
-                SWP_NOZORDER | SWP_NOACTIVATE,
+                layout::ChildPlacement::Shown(self.state.geometry().viewport),
             );
+            self.state.resize_engine_child(hwnd.0)
+        } else {
+            self.state
+                .apply_placement(hwnd.0, layout::ChildPlacement::Hidden);
+            false
+        }
+    }
+
+    pub fn hide_tab_containers_except(&self, except: Option<u64>) {
+        // Copy only current handles; callbacks may re-enter destruction during
+        // placement. Already-hidden siblings require no Win32 call whatsoever.
+        let siblings: Vec<_> = {
+            let placements = self.state.placements.borrow();
+            self.state
+                .containers
+                .borrow()
+                .iter()
+                .filter_map(|(&id, &h)| {
+                    (Some(id) != except
+                        && placements.get(&h) != Some(&layout::ChildPlacement::Hidden))
+                    .then_some((id, h))
+                })
+                .collect()
+        };
+        for (id, h) in siblings {
+            if self.tab_container(id) == Some(HWND(h)) {
+                self.state
+                    .apply_placement(h, layout::ChildPlacement::Hidden);
+            }
         }
     }
 
@@ -102,6 +118,8 @@ impl Window {
         // Drop the map borrow before native destruction; WM_NCDESTROY also
         // clears stale entries and must be able to access the map.
         if let Some(hwnd) = hwnd {
+            self.state.forget_placement(hwnd);
+            self.state.engine_children.borrow_mut().remove(&hwnd);
             unsafe {
                 if IsWindow(hwnd) != 0 && DestroyWindow(hwnd) == 0 && IsWindow(hwnd) != 0 {
                     self.state.containers.borrow_mut().insert(id, hwnd);
@@ -109,6 +127,26 @@ impl Window {
             }
         }
     }
+    /// Update the exact native title and its accessible close label without
+    /// reconciling all tab rows for a title-only event.
+    pub fn patch_tab_title(&self, id: u64, title: &str) -> bool {
+        let handles = {
+            let mut rows = self.state.tabs.borrow_mut();
+            let Some(row) = rows.iter_mut().find(|row| row.id == id) else {
+                return false;
+            };
+            if row.title == title {
+                return true;
+            }
+            row.title = title.to_owned();
+            (row.hwnd, row.close)
+        };
+        // Native text updates can re-enter Win32 message handlers.
+        set_text(handles.0, title);
+        set_text(handles.1, &format!("Закрыть вкладку: {title}"));
+        true
+    }
+
     pub fn set_tabs(&self, tabs: &[TabView], active: Option<u64>) {
         let s = &self.state;
         let previous_active = s.active.replace(active);
@@ -122,7 +160,7 @@ impl Window {
                 && old
                     .iter()
                     .zip(tabs)
-                    .all(|(t, v)| t.id == v.id && t.title == v.title && t.audible == v.audible)
+                    .all(|(t, v)| t.id == v.id && t.title == v.title)
             {
                 return;
             }
@@ -146,12 +184,6 @@ impl Window {
                     set_text(old.close, &format!("Закрыть вкладку: {title}"));
                     old.title = title;
                 }
-                if old.audible != view.audible {
-                    old.audible = view.audible;
-                    unsafe {
-                        InvalidateRect(old.hwnd, ptr::null(), 0);
-                    }
-                }
                 old
             } else {
                 let Ok(hwnd) = s.dynamic(&title, Command::SelectTab(view.id)) else {
@@ -168,7 +200,6 @@ impl Window {
                 TabControl {
                     id: view.id,
                     title,
-                    audible: view.audible,
                     hwnd,
                     close,
                 }

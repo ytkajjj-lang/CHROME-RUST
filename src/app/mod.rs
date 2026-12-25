@@ -6,11 +6,12 @@ use crate::downloads::DownloadManager;
 use crate::lifecycle::{CloseAction, Created, Key, Reason, State, Tracker};
 use crate::model::Model;
 use crate::navigation::{
-    BLANK_URL, InputAction, display_url, host_of, is_allowed_navigation_url, parse_input,
+    BLANK_URL, InputAction, display_url, host_of, is_allowed_navigation_url,
+    parse_input_with_provider,
 };
 use crate::window::Window;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::error::Error;
 use std::fs::{File, OpenOptions};
 use std::os::windows::fs::OpenOptionsExt;
@@ -32,20 +33,14 @@ use windows::core::PCWSTR;
 
 mod browser;
 mod chrome;
-mod commands;
-mod dialogs;
-mod entry;
-mod events;
 mod external;
-mod history;
+mod preferences;
 mod profile;
-mod resource;
-mod shutdown;
-mod updates;
+mod runtime;
 
-use dialogs::{ask, show_error};
-pub use entry::RunWinMain;
+use preferences::{UpdateController, ask, show_error};
 use profile::{Config, Writer, lock_profile};
+pub use runtime::RunWinMain;
 
 type AppResult<T> = Result<T, Box<dyn Error>>;
 
@@ -63,13 +58,17 @@ struct App {
     // URL supplied with the asynchronous CreateBrowser call. If the user
     // navigates while creation is pending, only issue a second navigation when changed.
     creating_urls: HashMap<Key, String>,
-    audible: HashSet<u64>,
     focus_pending: Option<u64>,
     downloads: DownloadManager,
     blocker: Blocker,
     panel: Panel,
     fullscreen: bool,
-    updates: updates::UpdateController,
+    updates: UpdateController,
+    privacy: Option<(
+        Receiver<crate::cef_browser::PrivacyCompletion>,
+        Instant,
+        bool,
+    )>,
 }
 
 impl App {
@@ -100,14 +99,15 @@ impl App {
             life: Tracker::default(),
             views: HashMap::new(),
             creating_urls: HashMap::new(),
-            audible: HashSet::new(),
             focus_pending: None,
             downloads,
             blocker,
             panel: Panel::None,
             fullscreen: false,
-            updates: updates::UpdateController::default(),
+            updates: UpdateController::default(),
+            privacy: None,
         };
+        app.window.set_theme(app.model.prefs.theme)?;
         app.refresh_tabs();
         app.refresh_bookmarks();
         app.update_active_chrome(true);

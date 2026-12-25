@@ -18,10 +18,8 @@ pub fn is_allowed_navigation_url(raw: &str) -> bool {
     false
 }
 
-#[cfg(any(windows, test))]
 const PDF_EXTENSION_ID: &str = "mhjfbmdgcfjbbpaeojofohoefgiehjai";
 
-#[cfg(any(windows, test))]
 fn allowed_internal_authority(url: &Url, host: &str) -> bool {
     url.host_str() == Some(host)
         && url.username().is_empty()
@@ -31,7 +29,6 @@ fn allowed_internal_authority(url: &Url, host: &str) -> bool {
 
 // Internal URLs are validated only for engine callbacks; they are never inputs
 // to the address bar, session restoration or OS shell.
-#[cfg(any(windows, test))]
 fn allowed_blob_or_data(raw: &str) -> bool {
     let Some((scheme, rest)) = raw.split_once(':') else {
         return false;
@@ -59,7 +56,6 @@ fn allowed_blob_or_data(raw: &str) -> bool {
     }
 }
 
-#[cfg(any(windows, test))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum EngineUse {
     Navigation,
@@ -70,7 +66,6 @@ enum EngineUse {
 // Classify by exact scheme before parsing; ordinary HTTP(S) uses a single
 // strict URL parse, unknown schemes require no URL parser allocation. CEF
 // provides canonical URLs, but do not assume missing/malformed URLs are safe.
-#[cfg(any(windows, test))]
 fn engine_url_allowed(raw: &str, usage: EngineUse) -> bool {
     let Some(scheme) = explicit_scheme(raw) else {
         return false;
@@ -110,23 +105,34 @@ fn engine_url_allowed(raw: &str, usage: EngineUse) -> bool {
 
 /// Engine-generated frame navigation, not a user-entered address. No file or
 /// unknown protocol, no generic chrome://, only the built-in PDF extension.
-#[cfg(any(windows, test))]
-pub(crate) fn is_allowed_engine_navigation_url(raw: &str) -> bool {
+pub fn is_allowed_engine_navigation_url(raw: &str) -> bool {
     engine_url_allowed(raw, EngineUse::Navigation)
 }
 
 /// Non-navigation resource loads may use WebSockets or Chromium's own built-in
 /// resource host. This does not grant any additional renderer permissions.
-#[cfg(any(windows, test))]
-pub(crate) fn is_allowed_engine_resource_url(raw: &str) -> bool {
+pub fn is_allowed_engine_resource_url(raw: &str) -> bool {
     engine_url_allowed(raw, EngineUse::Resource)
 }
 
 /// A save-to-disk request still has to be handled by the browser's download
 /// manager. No file or unknown OS protocol is an allowed source.
-#[cfg(any(windows, test))]
-pub(crate) fn is_allowed_download_url(raw: &str) -> bool {
+pub fn is_allowed_download_url(raw: &str) -> bool {
     engine_url_allowed(raw, EngineUse::Download)
+}
+
+/// A stored exact host, not a URL/pattern. Reuse at persistence and live-filter boundaries.
+pub(crate) fn exact_host(raw: &str) -> Option<String> {
+    let raw = raw.trim_end_matches('.');
+    if raw.is_empty()
+        || raw.len() > 253
+        || raw.chars().any(|c| c.is_control() || c.is_whitespace())
+        || raw.contains(['@', '/', '\\', '?', '#', '%'])
+    {
+        return None;
+    }
+    let host = url::Host::parse(raw).ok()?.to_string().to_ascii_lowercase();
+    (!host.is_empty() && host.len() <= 253).then_some(host)
 }
 
 /// Хост URL в нижнем регистре без завершающей точки.

@@ -136,3 +136,19 @@ impl Writer {
         }
     }
 }
+
+impl App {
+    // Ordered explicit privacy/preferences barrier. Old async reports cannot
+    // override success of the newest committed state; retry dirty on failure.
+    pub(super) fn save_now(&mut self) -> Result<(), String> {
+        let result = self.writer.commit(&self.model);
+        if result.is_ok() {
+            while self.writer.reports.try_recv().is_ok() {}
+            self.dirty = false;
+            self.last_save = Instant::now();
+        } else {
+            self.dirty = true;
+        }
+        result
+    }
+}
