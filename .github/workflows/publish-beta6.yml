@@ -1,0 +1,246 @@
+name: Publish exact tested beta.6
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/publish-beta6.yml'
+permissions:
+  contents: read
+concurrency:
+  group: publish-verified-beta6
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish-verified-beta.6]')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    env:
+      TESTED: bebd4e6490b7151af62ba2ad3144c899ffbf2e4f
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Confirm exact successful native gates and immutable artifacts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == 'ytkajjj-lang/CHROME-RUST' ]]
+          [[ "$GITHUB_REF" == 'refs/heads/main' && "$GITHUB_EVENT_NAME" == 'push' ]]
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$(git ls-remote origin refs/heads/main | cut -f1)" == "$GITHUB_SHA" ]]
+          git merge-base --is-ancestor "$TESTED" "$GITHUB_SHA"
+          [[ "$(git diff --name-status "$TESTED" "$GITHUB_SHA")" == $'A\t.github/workflows/publish-beta6.yml' ]]
+          p="$RUNNER_TEMP/cef-beta6-proof"
+          mkdir -p "$p"
+          cat > "$p/proof.json" <<'PROOF'
+          {"repository":"ytkajjj-lang/CHROME-RUST","tag":"v0.1.0-beta.6","tested_sha":"bebd4e6490b7151af62ba2ad3144c899ffbf2e4f","architectures":{"x64":{"workflow_path":".github/workflows/ci.yml","run_id":51847300573,"run_attempt":1,"jobs":[{"name":"\u041b\u043e\u0433\u0438\u043a\u0430 \u0438 \u043f\u0440\u043e\u0432\u0435\u0440\u043a\u0430 Windows API (\u0431\u0435\u0437 \u043b\u0438\u043d\u043a\u043e\u0432\u043a\u0438)","id":160291767421},{"name":"\u041d\u0430\u0442\u0438\u0432\u043d\u0430\u044f \u0441\u0431\u043e\u0440\u043a\u0430 CEF Windows x64 \u0438 smoke","id":160292056096},{"name":"Build candidate Setup from tested beta.6 native ZIP","id":160295952407},{"name":"Verify genuine interactive beta.6 Setup EXE","id":160296684117}],"artifacts":{"portable":{"file":"Chrome-Rust-CEF-0.1.0-beta.6-windows-x64.zip","sidecar":"SHA256SUMS-x64.txt","name":"Chrome-Rust-CEF-0.1.0-beta.6-windows-x64-1","artifact_id":17872198286,"artifact_size":201430568,"artifact_digest":"sha256:9f48363733a3c70047470bbe0999db67cfc0599bd638460972e76a74bfe5d27a","inner_sha256":"08c925949733e761fcddfd19be448c0c60cde3ba6918323ad32dd91337ae8beb"},"setup":{"file":"Chrome-Rust-CEF-0.1.0-beta.6-Setup-x64.exe","sidecar":"SHA256-Setup-x64.txt","name":"Chrome-Rust-CEF-beta6-Setup-x64-1","artifact_id":17873107870,"artifact_size":144235376,"artifact_digest":"sha256:e523d241544992e06f104579027977a88bcf320f17a7eb11e806f0783b395500","inner_sha256":"bf5f82521bfef98a49da6279361be1d55a80df13e6eb517f41eaf18694194308"}}},"x86":{"workflow_path":".github/workflows/ci-x86.yml","run_id":51847300625,"run_attempt":1,"jobs":[{"name":"\u041b\u043e\u0433\u0438\u043a\u0430 \u0438 \u043f\u0440\u043e\u0432\u0435\u0440\u043a\u0430 Windows API (\u0431\u0435\u0437 \u043b\u0438\u043d\u043a\u043e\u0432\u043a\u0438)","id":160291721825},{"name":"Native CEF Windows x86 build and WOW64 smoke","id":160292203547},{"name":"Build candidate Setup from tested beta.6 native ZIP","id":160295252801},{"name":"Verify genuine interactive beta.6 Setup EXE","id":160296049380}],"artifacts":{"portable":{"file":"Chrome-Rust-CEF-0.1.0-beta.6-windows-x86.zip","sidecar":"SHA256SUMS-x86.txt","name":"Chrome-Rust-CEF-0.1.0-beta.6-windows-x86-1","artifact_id":17872768505,"artifact_size":178355411,"artifact_digest":"sha256:1d89b0e3cca2688f4123008a0c179e7578f0bb5443b322938adab033795f0e30","inner_sha256":"19132cbd26531942a0c36f54a22f184420f8158a4feb37a6a6fed534062aaa13"},"setup":{"file":"Chrome-Rust-CEF-0.1.0-beta.6-Setup-x86.exe","sidecar":"SHA256-Setup-x86.txt","name":"Chrome-Rust-CEF-beta6-Setup-x86-1","artifact_id":17872389361,"artifact_size":131022643,"artifact_digest":"sha256:a8a9c31d32980592afbd09f81a5654f0d910feea910896d6878a1301908f370b","inner_sha256":"d84f9d72e86c8c091c1bc05356abef161fbf5e3dd9495465e6561bc1a7f21a18"}}},"linux":{"workflow_path":".github/workflows/ci-linux.yml","run_id":51847300617,"run_attempt":1,"jobs":[{"name":"native","id":160291721528}],"artifacts":{"preview":{"file":"Chrome-Rust-CEF-0.1.0-beta.6-linux-x64-preview.tar.gz","sidecar":"SHA256SUMS-linux-x64.txt","name":"Chrome-Rust-CEF-0.1.0-beta.6-linux-x64-preview","artifact_id":17872303339,"artifact_size":380693754,"artifact_digest":"sha256:3492e5d308050114373b169743e1a6d63305b6f8e9f5058dc949b28f1aba870f","inner_sha256":"be96008cf4ff09f7cfbd3a30a604529d690612738ac5e3228f98facf80ca3981"}}}}}
+          PROOF
+          for arch in x64 x86 linux; do
+            run="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["architectures"][sys.argv[2]]["run_id"])' "$p/proof.json" "$arch")"
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" > "$p/$arch-run.json"
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" > "$p/$arch-jobs.json"
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?per_page=100" > "$p/$arch-artifacts.json"
+          done
+          python3 - "$p" <<'PYVERIFY'
+          import json, os, sys
+          from pathlib import Path
+          p=Path(sys.argv[1])
+          proof=json.loads((p/"proof.json").read_text())
+          def check(c,msg):
+              if not c: raise SystemExit(msg)
+          check(proof["tested_sha"]==os.environ["TESTED"] and proof["repository"]==os.environ["GITHUB_REPOSITORY"],"source/repo mismatch")
+          for arch,d in proof["architectures"].items():
+              run=json.loads((p/f"{arch}-run.json").read_text())
+              check(run["id"]==d["run_id"] and run["run_attempt"]==d["run_attempt"],f"{arch} run/attempt mismatch")
+              check(run["head_sha"]==proof["tested_sha"] and run["head_branch"]=="main" and run["event"]=="push",f"{arch} source/branch/event mismatch")
+              check(run["path"]==d["workflow_path"] and run["status"]=="completed" and run["conclusion"]=="success",f"{arch} workflow not successful")
+              data=json.loads((p/f"{arch}-jobs.json").read_text())
+              check(data["total_count"]==len(data["jobs"])==len(d["jobs"]),f"{arch} job listing mismatch")
+              jobs={j["id"]:j for j in data["jobs"]}
+              for expected in d["jobs"]:
+                  j=jobs[expected["id"]]
+                  check(j["name"]==expected["name"] and j["run_id"]==d["run_id"] and j["run_attempt"]==d["run_attempt"] and j["head_sha"]==proof["tested_sha"] and j["status"]=="completed" and j["conclusion"]=="success",f"{arch} required job not successful")
+              data=json.loads((p/f"{arch}-artifacts.json").read_text())
+              check(data["total_count"]==len(data["artifacts"]),f"{arch} truncated artifacts")
+              artifacts={a["id"]:a for a in data["artifacts"]}
+              for kind,a in d["artifacts"].items():
+                  actual=artifacts[a["artifact_id"]]; source=actual["workflow_run"]
+                  check(actual["name"]==a["name"] and actual["digest"]==a["artifact_digest"] and actual["size_in_bytes"]==a["artifact_size"] and not actual["expired"],f"{arch} immutable artifact mismatch")
+                  check(source["id"]==d["run_id"] and source["head_sha"]==proof["tested_sha"] and source["head_branch"]=="main",f"{arch} artifact/run source mismatch")
+                  from datetime import datetime
+                  def dt(value): return datetime.fromisoformat(value.replace("Z", "+00:00"))
+                  uploader_name=("native" if arch=="linux" else ("Verify genuine interactive beta.6 Setup EXE" if kind=="setup" else ("Нативная сборка CEF Windows x64 и smoke" if arch=="x64" else "Native CEF Windows x86 build and WOW64 smoke")))
+                  upload_job=next(j for j in jobs.values() if j["name"]==uploader_name)
+                  check(dt(upload_job["started_at"])<=dt(actual["created_at"])<=dt(upload_job["completed_at"]),f"{arch} artifact outside exact uploader job attempt")
+          print("Every exact tested run/job and immutable artifact server digest verified.")
+          PYVERIFY
+      - name: Download exact verified x64 portable
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: 51847300573
+          artifact-ids: '17872198286'
+          merge-multiple: true
+          path: deliver/x64/portable
+      - name: Download exact verified x64 setup
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: 51847300573
+          artifact-ids: '17873107870'
+          merge-multiple: true
+          path: deliver/x64/setup
+      - name: Download exact verified x86 portable
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: 51847300625
+          artifact-ids: '17872768505'
+          merge-multiple: true
+          path: deliver/x86/portable
+      - name: Download exact verified x86 setup
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: 51847300625
+          artifact-ids: '17872389361'
+          merge-multiple: true
+          path: deliver/x86/setup
+      - name: Download exact verified linux preview
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: 51847300617
+          artifact-ids: '17872303339'
+          merge-multiple: true
+          path: deliver/linux/preview
+      - name: Verify exact inner sidecars and actual asset bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/cef-beta6-proof/proof.json" <<'PYHASH'
+          import hashlib, json, pathlib, sys
+          proof=json.load(open(sys.argv[1]))
+          for arch,d in proof["architectures"].items():
+              for kind,a in d["artifacts"].items():
+                  root=pathlib.Path("deliver")/arch/kind
+                  entries={p.name:p for p in root.iterdir()}
+                  if set(entries)!={a["file"],a["sidecar"]} or any(not p.is_file() or p.is_symlink() for p in entries.values()):
+                      raise SystemExit("Unexpected artifact contents")
+                  expected=(a["inner_sha256"]+"  "+a["file"]+"\n").encode("ascii")
+                  if entries[a["sidecar"]].read_bytes()!=expected:
+                      raise SystemExit("Exact inner SHA sidecar mismatch")
+                  with entries[a["file"]].open("rb") as f:
+                      if hashlib.file_digest(f,"sha256").hexdigest()!=a["inner_sha256"]:
+                          raise SystemExit("Exact inner asset digest mismatch")
+                  print(a["file"],"SHA256 OK")
+          PYHASH
+      - name: Create verified draft, validate every asset, then publish new prerelease
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == 'ytkajjj-lang/CHROME-RUST' ]]
+          [[ "$GITHUB_REF" == 'refs/heads/main' && "$GITHUB_EVENT_NAME" == 'push' ]]
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$(git ls-remote origin refs/heads/main | cut -f1)" == "$GITHUB_SHA" ]]
+          git merge-base --is-ancestor "$TESTED" "$GITHUB_SHA"
+          [[ "$(git diff --name-status "$TESTED" "$GITHUB_SHA")" == $'A\t.github/workflows/publish-beta6.yml' ]]
+          p="$RUNNER_TEMP/cef-beta6-proof"
+          tag=v0.1.0-beta.6
+          existing_tag=$(git ls-remote --tags origin "refs/tags/$tag")
+          [[ -z "$existing_tag" ]] || { echo "Tag exists; refuse overwrite"; exit 1; }
+          # The authenticated release listing includes draft releases; the tag endpoint
+          # only promises published releases. Do not rely on an ambiguous 404.
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$p/before-releases.json"
+          python3 - "$p/before-releases.json" "$tag" <<'PYABSENT'
+          import json,sys
+          pages=json.load(open(sys.argv[1]))
+          if not isinstance(pages,list) or not all(isinstance(page,list) for page in pages):
+              raise SystemExit("Release listing malformed; fail closed")
+          if any(r["tag_name"]==sys.argv[2] for page in pages for r in page):
+              raise SystemExit("Release already exists; refuse overwrite")
+          PYABSENT
+          # Base64 preserves exact UTF-8 note bytes without shell/heredoc or Actions expressions.
+          base64 --decode > "$p/release-notes.md" <<'NOTES_BASE64'
+          IyBDaHJvbWUtUnVzdCAwLjEuMC1iZXRhLjYKCtCh0LDQvNC+0YHRgtC+0Y/RgtC10LvRjNC90YvQuSDQsdGA0LDRg9C30LXRgCDQvdCwIFJ1c3Qg0YEg0L7RhNC40YbQuNCw0LvRjNC90YvQvCBDRUYvQ2hyb21pdW0uINCd0L7QstGL0Lkg0L7QsdGK0LXQtNC40L3RkdC90L3Ri9C5IGJldGEt0LLRi9C/0YPRgdC6LCDQsdC10LcgTWljcm9zb2Z0IEVkZ2UgV2ViVmlldzIsIEVsZWN0cm9uINC4INC+0LHRj9C30LDRgtC10LvRjNC90L7QuSDQvtCx0LvQsNGH0L3QvtC5INCw0LLRgtC+0YDQuNC30LDRhtC40LguINCh0L7RhdGA0LDQvdC10L3RiyDQvNC40L3QuNC80LDQu9GM0L3QsNGPINC/0LDQvdC10LvRjCDQuNC3INC/0Y/RgtC4INC40L3RgdGC0YDRg9C80LXQvdGC0L7Qsiwg0L/QvtC70YzQt9C+0LLQsNGC0LXQu9GM0YHQutC40LUg0L7QutC+0L3QvdGL0LUg0LrQvdC+0L/QutC4LCDQvtGC0YHRg9GC0YHRgtCy0LjQtSDQv9C+0YHRgtC+0Y/QvdC90L7QuSDQvdC40LbQvdC10Lkg0L/QvtC70L7RgdGLINC4INC/0YDQtdC20L3QuNC1INGA0LDQsdC+0YfQuNC1INGE0YPQvdC60YbQuNC4LgoKIyMg0KHQutCw0YfQsNGC0YwKLSBXaW5kb3dzIHg2NDogKipDaHJvbWUtUnVzdC1DRUYtMC4xLjAtYmV0YS42LVNldHVwLXg2NC5leGUqKgotIFdpbmRvd3MgeDg2ICgzMi3QsdC40YLQvdC+0LUg0L/RgNC40LvQvtC20LXQvdC40LUpOiAqKkNocm9tZS1SdXN0LUNFRi0wLjEuMC1iZXRhLjYtU2V0dXAteDg2LmV4ZSoqCi0gWklQIOKAlCDQvtGC0LTQtdC70YzQvdCw0Y8g0L/QtdGA0LXQvdC+0YHQuNC80LDRjyDQsNC70YzRgtC10YDQvdCw0YLQuNCy0LAg0L7QsdC10LjRhSBXaW5kb3dzINCw0YDRhdC40YLQtdC60YLRg9GALgotIExpbnV4IHg4Nl82NC9YMTE6ICoqQ2hyb21lLVJ1c3QtQ0VGLTAuMS4wLWJldGEuNi1saW51eC14NjQtcHJldmlldy50YXIuZ3oqKiwg0YHQvC4gW0xpbnV4IHByZXZpZXddKGh0dHBzOi8vZ2l0aHViLmNvbS95dGthampqLWxhbmcvQ0hST01FLVJVU1QvYmxvYi9iZWJkNGU2NDkwYjcxNTFhZjYyYmEyYWQzMTQ0Yzg5OWZmYmYyZTRmL0xJTlVYLVBSRVZJRVcubWQpLgoK0KHQstC10YDRjNGC0LUgU0hBLTI1NiDQv9C+INGB0L7QvtGC0LLQtdGC0YHRgtCy0YPRjtGJ0LXQvNGDINGE0LDQudC70YMg0LrQvtC90YLRgNC+0LvRjNC90YvRhSDRgdGD0LzQvC4gQmV0YSDQvNC+0LbQtdGCINCx0YvRgtGMINC90LXQv9C+0LTQv9C40YHQsNC90L3QvtC5OyDRhdC10Ygg0L/RgNC+0LLQtdGA0Y/QtdGCINGG0LXQu9C+0YHRgtC90L7RgdGC0YwsINC90LUg0LvQuNGH0L3QvtGB0YLRjCDQuNC30LTQsNGC0LXQu9GPLiDQndC1INC+0YLQutC70Y7Rh9Cw0LnRgtC1INGB0LjRgdGC0LXQvNC90YPRjiDQt9Cw0YnQuNGC0YMg0YDQsNC00Lgg0LXRkSDQt9Cw0L/Rg9GB0LrQsC4gV2luZG93cyDRg9GB0YLQsNC90L7QstGJ0LjQuiDRgNCw0LHQvtGC0LDQtdGCINC00LvRjyDRgtC10LrRg9GJ0LXQs9C+INC/0L7Qu9GM0LfQvtCy0LDRgtC10LvRjywg0YjRgtCw0YLQvdCw0Y8g0LTQtdC40L3RgdGC0LDQu9C70Y/RhtC40Y8g0L3QtSDRg9C00LDQu9GP0LXRgiDQv9GA0L7RhNC40LvRjCDQuCDQt9Cw0LPRgNGD0LfQutC4LgoKIyMg0J3QvtCy0L7QtSDQsiBiZXRhLjYKLSAqKkN0cmwrU2hpZnQrRzoqKiDRj9Cy0L3Ri9C5INC70L7QutCw0LvRjNC90YvQuSDRgdC90LjQvNC+0LogQ0VGIE1lZGlhINCw0LrRgtC40LLQvdC+0Lkg0LLQutC70LDQtNC60LgsINGE0LDQutGC0LjRh9C10YHQutC4INGB0L7QvtCx0YnRkdC90L3Ri9C1INC40LzQtdC90LAg0LTQtdC60L7QtNC10YDQvtCyINC4INGB0LLQvtC50YHRgtCy0LAg0L/Qu9C10LXRgNC+0LIsIHBsYXRmb3JtIGRlY29kZXIgZmxhZyDQuCDRgNCw0LfQvNC10YDRizsg0L3QtdC40LfQstC10YHRgtC90YvQtSDQv9C+0LvRjyDQvdC1INCy0YvQtNGD0LzRi9Cy0LDRjtGC0YHRjy4g0J/QvtC00LTQtdGA0LbQsNC90Ysg0YHRgtCw0LHQuNC70YzQvdGL0LUgU1BBLdC/0LXRgNC10YXQvtC00YssINC+0YLQvNC10L3QsCDQv9GA0Lgg0YHQvNC10L3QtSDQstC60LvQsNC00LrQuCDQuNC70Lgg0LTQvtC60YPQvNC10L3RgtCwLiDQkdC10Lcg0YPQtNCw0LvRkdC90L3QvtCz0L4gZGVidWdnZXIgcG9ydCwg0L/RgNC+0LjQt9Cy0L7Qu9GM0L3Ri9GFINC60L7QvNCw0L3QtCBDRFAsINGB0L7RhdGA0LDQvdC10L3QuNGPIFVSTCDQvNC10LTQuNCw0L/Qu9C10LXRgNC+0LIg0LjQu9C4INC+0YLQv9GA0LDQstC60Lgg0YLQtdC70LXQvNC10YLRgNC40LguCi0g0JTQuNCw0LPQvdC+0YHRgtC40LrQsCDRgdC+0LXQtNC40L3QtdC90LjRjzog0L/QvtC00YLQstC10YDQttC00ZHQvdC90YvQuSBIVFRQLdGB0YLQsNGC0YPRgSwg0LjQt9Cy0LXRgdGC0L3QsNGPINCy0LXRgNGB0LjRjyBUTFMg0Lgg0L3QsNCx0LvRjtC00LDQtdC80YvQuSDQuNC90YLQtdGA0LLQsNC7INC/0L7RgdC70LXQtNC90LXQs9C+INC/0YDQuNC90Y/RgtC+0LPQviDQvtGB0L3QvtCy0L3QvtCz0L4g0L/QtdGA0LXRhdC+0LTQsCDQtNC+INC30LDQstC10YDRiNC10L3QuNGPINC30LDQs9GA0YPQt9C60LguINCY0L3RgtC10YDQstCw0Lsg0L3QtSDRj9Cy0LvRj9C10YLRgdGPIFJUVC/RgdC60L7RgNC+0YHRgtGM0Y4g0YHQtdGC0LguCi0g0J/RgNC+0YTQuNC70YwgV2luZG93czogYm91bmRlZCBhc3luY2hyb25vdXMgd3JpdGVyINGBIEZJRk8g0Lgg0YLQvtGH0L3Ri9C8IGR1cmFibGUgYWNrbm93bGVkZ2VtZW50LiDQntC/0LXRgNCw0YbQuNC4INC70L7QutCw0LvRjNC90L7QuSDQuNGB0YLQvtGA0LjQuCDQuCDQsNCy0YLQvtC/0YDQvtCy0LXRgNC60Lgg0L3QtSDQvtC20LjQtNCw0Y7RgiDQtNC40YHQuiDQsiBVSS3Qv9C+0YLQvtC60LU7INC+0YjQuNCx0LrQuCDQstC40LTQuNC80YssINC/0L7QstGC0L7RgNC90YvQtSDRgdC+0YXRgNCw0L3QtdC90LjRjyDRg9C/0L7RgNGP0LTQvtGH0LXQvdGLLCDRhNC40L3QsNC70YzQvdCw0Y8g0LfQsNC/0LjRgdGMINC/0L7RgdC70LUg0LfQsNCy0LXRgNGI0LXQvdC40Y8gYnJvd3NlciBsaWZlY3ljbGUuINCf0YDQvtCy0LXRgNC10L0g0LrQvtC90YLRgNC+0LvQuNGA0YPQtdC80YvQuSDQvtGC0LrQsNC3INC30LDQv9C40YHQuCDQsdC10Lcg0L/QvtGC0LXRgNC4INGA0LDQsdC+0YfQtdCz0L4gVUkuCi0g0KHRgtCw0LHQuNC70YzQvdC+0LUg0L/RgNC10LTRgdGC0LDQstC70LXQvdC40LUg0LfQsNCz0YDRg9C30L7Qujog0LrRjdGIINC90LXQuNC30LzQtdC90ZHQvdC90YvRhSDRgdGC0YDQvtC6INC4IHNhbWUtdG9wb2xvZ3kgdXBkYXRlINCx0LXQtyDQu9C40YjQvdC40YUg0L/QtdGA0LXRgdGC0YDQvtC10L3QuNC5LiDQmNC30LzQtdGA0Y/QtdC80YvQuSDRgdGG0LXQvdCw0YDQuNC5IDIwMCDQt9Cw0LLQtdGA0YjRkdC90L3Ri9GFICsg0L7QtNC90LAg0LDQutGC0LjQstC90LDRjyDDlzcyMDAg0L/QvtC70YPRgdC10LrRg9C90LTQvdGL0YUg0YLQuNC60L7QsjogMSA0NDcgMjAw4oaSNyAyMDAg0L/QtdGA0LXRgdC+0LfQtNCw0L3QuNC5INC+0YLQvtCx0YDQsNC20LDQtdC80YvRhSDRgdGC0YDQvtC6LiDQrdGC0L4g0YHRh9GR0YIg0LrQvtC90LrRgNC10YLQvdGL0YUg0L7Qv9C10YDQsNGG0LjQuSwg0L3QtSBGUFMv0L7QsdGJ0LDRjyDQt9Cw0LPRgNGD0LfQutCwIENQVS4KLSDQndCw0YHRgtC+0Y/RidC40Lkgb3JpZ2luYWwgV09GRiB0ZXN0LCDQvtCx0YvRh9C90YvQuSBIVFRQIGNhY2hlIGhpdC9taXNzLCBjcm9zcy10YWIvcmVzdGFydCBpc29sYXRpb24g0LggYG5vLXN0b3JlYC4g0J3QtSDQuNC30LzQtdC90LXQvdGLINGB0LDQudGC0Ysv0LjRhSBjYWNoZSBydWxlcy4g0J7QsdGJ0LjQuSBDRUYgaGFuZGxlciDRj9Cy0L3QviDQvtGC0LrQu9C+0L3Rj9C10YIg0LLRi9C00LDRh9GDINGA0LDQt9GA0LXRiNC10L3QuNC5INC4INC30LDRhdCy0LDRgiDRg9GB0YLRgNC+0LnRgdGC0LI7INCx0LXQtyDQt9Cw0L/RgNC+0YHQvtCyINC6INGA0LXQsNC70YzQvdGL0Lwg0YPRgdGC0YDQvtC50YHRgtCy0LDQvC9PUy3QutC+0LTRgyDQsiBRQS4KLSBMaW51eCBYMTEgcHJldmlldzog0L3QsNGC0LjQstC90YvQtSDQvdCw0YHRgtGA0L7QudC60LgsINC/0YDQvtCy0LXRgNGP0LXQvNGL0Lkg0YHQvtCx0YHRgtCy0LXQvdC90YvQuSBIVFRQUyBzZWFyY2ggdGVtcGxhdGUsINC90LXQv9GA0L7Qt9GA0LDRh9C90LDRjyDRgdCy0LXRgtC70LDRjy/RgtGR0LzQvdCw0Y8g0YLQtdC80LAsINC30LDQutC70LDQtNC60LgsINC70L7QutCw0LvRjNC90LDRjyBvcHQtaW4g0LjRgdGC0L7RgNC40Y8sIGR1cmFibGUgc2F2ZS9jbGVhciwg0LTQvtC/0L7Qu9C90LjRgtC10LvRjNC90YvQtSBzaG9ydGN1dHMg0Lgg0YHQvtGF0YDQsNC90LXQvdC40LUg0LrQvtC90YLRgNC+0LvRjyDQstC60LvQsNC00LrQuC9mb2N1cyDQv9GA0Lgg0LjQt9C80LXQvdC10L3QuNC4IHRpdGxlLgotIFdpbmRvd3MgdXBkYXRlIGNoZWNrZXIg0L/QvtC00YLQstC10YDQttC00LDQtdGCIGV4YWN0INC+0YTQuNGG0LjQsNC70YzQvdGL0Lkg0L7Qv9GD0LHQu9C40LrQvtCy0LDQvdC90YvQuSByZWxlYXNlK2NoZWNrc3VtINC00LDQttC1INC60L7Qs9C00LAg0LvQvtC60LDQu9GM0L3QsNGPIGJldGEg0L3QvtCy0LXQtSwg0L3QtSDQv9GA0LXQtNC70LDQs9Cw0LXRgiBkb3duZ3JhZGUuINCi0L7Qu9GM0LrQviDRj9Cy0L3QsNGPINC/0YDQvtCy0LXRgNC60LAv0YHQvtCz0LvQsNGB0L7QstCw0L3QvdGL0Lkgc3RhcnR1cCwg0L3QuNC60LDQutC40YUg0LDQstGC0L7QvNCw0YLQuNGH0LXRgdC60LjRhSDRgdC60LDRh9C40LLQsNC90LjQuS/Qt9Cw0L/Rg9GB0LrQvtCyIEVYRS4KCiMjINCf0L7QtNGC0LLQtdGA0LbQtNGR0L3QvdGL0LUg0L/RgNC+0LLQtdGA0LrQuCDQuCDQs9GA0LDQvdC40YbRiwrQotC+0YfQvdGL0Lkg0L/RgNC+0LLQtdGA0Y/QtdC80YvQuSBjb21taXQ6IGBiZWJkNGU2NDkwYjcxNTFhZjYyYmEyYWQzMTQ0Yzg5OWZmYmYyZTRmYC4KLSBbV2luZG93cyB4NjQgQ0ldKGh0dHBzOi8vZ2l0aHViLmNvbS95dGthampqLWxhbmcvQ0hST01FLVJVU1QvYWN0aW9ucy9ydW5zLzUxODQ3MzAwNTczKSwgW1dpbmRvd3MgeDg2L1dPVzY0IENJXShodHRwczovL2dpdGh1Yi5jb20veXRrYWpqai1sYW5nL0NIUk9NRS1SVVNUL2FjdGlvbnMvcnVucy81MTg0NzMwMDYyNSk6INCy0YHQtSDQtNC10LLRj9GC0Ywg0L7QsdGP0LfQsNGC0LXQu9GM0L3Ri9GFINC90LDRgtC40LLQvdGL0YUg0YTQsNC3LCDRgNC10LDQu9GM0L3Ri9C1INCy0LrQu9Cw0LTQutC4L9C00LvQuNC90L3QsNGPINGB0YLRgNCw0L3QuNGG0LAr0YTQvtGA0LzQsC9zY3JvbGwvbWluaW1pemUsINC30LDQstC10YDRiNGR0L3QvdCw0Y8gbmF0aXZlINGB0YLRgNC+0LrQsCDQt9Cw0LPRgNGD0LfQutC4INC4IFNIQSDQv9C10YDQtdC0INC30LDQutGA0YvRgtC40LXQvCwg0L/RgNC+0YTQuNC70LgsIHByaXZhY3ksIGxvY2FsIE5vdGlmaWNhdGlvbiBwZXJtaXNzaW9uIGRlbmllZCwgY29udHJvbGxlZCBzdG9yYWdlIGZhaWx1cmUvcmV0cnksIGFjdHVhbCBHaXRIdWIgdXBkYXRlIGNoYW5uZWwrc2lkZWNhciwg0YfQtdGC0YvRgNC1IEhELzRLINCy0LjQtNC10L4g0L/QvtGC0L7QutCwLiDQntCx0LUg0LDRgNGF0LjRgtC10LrRgtGD0YDRiyDQv9GA0L7RiNC70Lgg0L7RgtC00LXQu9GM0L3Ri9C1IGdlbnVpbmUgU2V0dXAgam9icyDQuCA1LzUg0L/RgNC+0LLQtdGA0L7QuiBpbnN0YWxs4oaSbGF1bmNo4oaSdW5pbnN0YWxsLCDRgdC+0YfQtdGC0LDRjyDRgNC10LDQu9GM0L3Ri9C5IHdpemFyZCwg0YPRgdGC0LDQvdC+0LLQu9C10L3QvdGL0Lkg0LHRgNCw0YPQt9C10YAg0YEgbmF0aXZlIEhUVFAvSlMvb2ZmbGluZSBVSUEg0Lgg0YHQvtGF0YDQsNC90LXQvdC40LUg0LjQt9C+0LvQuNGA0L7QstCw0L3QvdGL0YUg0L/RgNC+0YTQuNC70Y8v0LfQsNCz0YDRg9C30L7QujsgNC80IGpvYnMg0LrQsNC20LTQsNGPLgotINCe0LHQtSBXaW5kb3dzOiDRhNCw0LrRgtC40YfQtdGB0LrQuCA0LzQgb2JzZXJ2ZWQgZGVjb2RlciDigJQgVnB4VmlkZW9EZWNvZGVyINC00LvRjyBWUDksIERhdjFkVmlkZW9EZWNvZGVyINC00LvRjyBBVjE7IHBsYXRmb3JtIGZsYWc9ZmFsc2Ug0LIgaG9zdGVkINGB0YDQtdC00LUsIDkyIHByZXNlbnRlZCBmcmFtZXMgLyAwIHJlcG9ydGVkIGRyb3BzINCyINC60LDQttC00L7QvCDQuNC30LzQtdGA0LXQvdC90L7QvCDQuNC90YLQtdGA0LLQsNC70LUuINCf0LXRgNCy0YvQuSBvYnNlcnZlZCBzZXJ2ZXIgcmVjZWlwdCAxMDgwLzIxNjAgVlA5LCAxMDgwLzIxNjAgQVYxOiB4NjQgNjk3LjgvMTMwLjgvMTE0LjkvMTM0LjcgbXM7IHg4NiA2MTAuOS8xNjcuNS8xNDAuNy8xOTIuNiBtcy4gUENNIHRpbWVsaW5lIH4yNS41cyDQv9GA0Lggc3dpdGNoaW5nL2NvbmN1cnJlbnQgZG93bmxvYWQvbWluaW1pemUg0LHQtdC3INC30LDRgNC10LPQuNGB0YLRgNC40YDQvtCy0LDQvdC90L7Qs9C+IGJ1ZmZlcmluZy4g0JvQvtC60LDQu9GM0L3Ri9C5INC90LjQt9C60L7RgdC70L7QttC90YvQuSBmaXh0dXJlLCDQvdC1INC40LfQvNC10YDQtdC90LjQtSDQuNC90YLQtdGA0L3QtdGC0LAg0LjQu9C4INGA0LXQsNC70YzQvdC+0LPQviBZb3VUdWJlLgotINCe0LTQuNC9INC00LjQsNCz0L3QvtGB0YLQuNGH0LXRgdC60LjQuSBzYW1lLWhvc3QgeDY0IGJldGEuNeKGkmJldGEuNjogQ1BVINC+0LTQvdC+0LPQviDRj9C00YDQsCBpZGxlIDExLjgx4oaSMTMuMyUsIGZvcmVncm91bmQgMy4wMuKGkjIuMDUlLCBiYWNrZ3JvdW5kIDIuMTXihpIyLjk0JSwgZG93bmxvYWQgMi42MuKGkjIuNjklLCBtaW5pbWl6ZWQgMi42NOKGkjIuNDYlOyA3MjBwIGZpcnN0IG9ic2VydmVkIGNvbGQgNjU1LjTihpIxMDk5LjUgbXMsIHdhcm0gODYuNuKGkjEwNS40IG1zLiDQoNC10LfRg9C70YzRgtCw0YLRiyDRgdC80LXRiNCw0L3QvdGL0LU6INC90LUg0LfQsNGP0LLQu9GP0LXRgtGB0Y8g0YPQvdC40LLQtdGA0YHQsNC70YzQvdC+0LUg0YPRgdC60L7RgNC10L3QuNC1LgotIFtMaW51eCBuYXRpdmUgWDExIENJXShodHRwczovL2dpdGh1Yi5jb20veXRrYWpqai1sYW5nL0NIUk9NRS1SVVNUL2FjdGlvbnMvcnVucy81MTg0NzMwMDYxNyk6IDI5LzI5IHJ1bnRpbWUg0LggMTgvMTggc2hvcnRjdXRzLCBnZW51aW5lIHJlbmRlcmVyIGtlcm5lbCBzYW5kYm94L1RMUywgYWN0dWFsIG5hdGl2ZSBMaWdodC9Cb29rbWFya3MsIHBlcnNpc3RlZCBzZWFyY2gvYm9va21hcmtzL3RoZW1lL2hpc3RvcnksIDMyINGA0LXQsNC70YzQvdGL0YUg0YTQvtC90L7QstGL0YUgdGl0bGUgdGlja3Mg0LHQtdC3INC/0LXRgNC10YHQvtC30LTQsNC90LjRjyB0YWIgY29udHJvbHMv0L/QvtGC0LXRgNC4IGZvY3VzLiBVYnVudHUgMjQuMDQgeDg2XzY0L1gxMS4KLSAxNTIgcG9ydGFibGUgUnVzdCB0ZXN0cyBQQVNTICgxIG1hbnVhbCBiZW5jaG1hcmsgaWdub3JlZCksIDggTGludXggbmF0aXZlIFJ1c3QgdGVzdHMsIDE4IGxheW91dCB0ZXN0cywgMzQgSFRUUCBmaXh0dXJlIHRlc3RzLCAxMCBwYWNrYWdlL1BFLCDQvtCx0LUgV2luZG93cyBNU1ZDIHR5cGVjaGVjayArIExpbnV4IHN0cmljdCBDbGlwcHkuCgrQktC40LTQtdC+0LzQsNGC0YDQuNGG0LAg4oCUINGH0LXRgtGL0YDQtSDRgdC+0LHRgdGC0LLQtdC90L3Ri9GFINC90LjQt9C60L7RgdC70L7QttC90YvRhSDQvdC10LzRi9GFIHN5bnRoZXRpYyBmaXh0dXJlIFZQOS9BVjEsIDEwODAvMjE2MHAsIDMwIGZwcy4gTmF0aXZlIGNhbGxiYWNrcyDQv9C+0LTRgtCy0LXRgNC20LTQsNGO0YIg0YDQtdCw0LvRjNC90YvQtSDQutCw0LTRgNGLINC4INCy0LjQtNC40LzQvtC1INCy0L7RgdC/0YDQvtC40LfQstC10LTQtdC90LjQtSwg0LjQt9C80LXRgNC10L3RiyDQvtGC0LTQtdC70YzQvdGL0LUgQ1BVL1JBTSBpbnRlcnZhbHMg0L/RgNC40L3QsNC00LvQtdC20LDRidC10LPQviDQsdGA0LDRg9C30LXRgNGDINC/0YDQvtGG0LXRgdGB0LAg0Lgg0LXQs9C+INGB0L7QsdGB0YLQstC10L3QvdGL0YUgc3VicHJvY2Vzczsg0L3QuCDRgdC10LrRg9C90LTRiyDQvdC1INCy0YvQtNCw0Y7RgtGB0Y8g0LfQsCBZb3VUdWJlLiDQndCw0YHRgtC+0Y/RidC40LUgaGFyZHdhcmUgVmlkZW8gRGVjb2RlL9GE0LjQt9C40YfQtdGB0LrQuNC5IEdQVSwgNEsg0LLQvdC10YjQvdC10LPQviDQutC+0L3RgtC10L3RgtCwLCDRhNCw0LrRgtC40YfQtdGB0LrQuNC5INC30LLRg9C6LCDQu9GO0LHQvtC5INGB0LDQudGCL9C70Y7QsdCw0Y8g0LrQvtC90YTQuNCz0YPRgNCw0YbQuNGPINC90LUg0L/QvtC00YLQstC10YDQttC00LXQvdGLLiBDRUYgd2luZG93ZWQgV2luMzIg0L/RgNC4INGB0LrRgNGL0YLQvtC8IEhXTkQg0L3QtSDQs9Cw0YDQsNC90YLQuNGA0YPQtdGCIGBkb2N1bWVudC5oaWRkZW5gOyDQvdC1INC40YHQv9C+0LvRjNC30YPQtdC8IHVuc2FmZSBPU1Itb25seSBmbGFncywgemVyby1zaXplZCBzdXJmYWNlINC4IEpTLdC/0L7QtNC80LXQvdGDLiBXaW5kb3dzIHg4NiDQv9GA0L7QstC10YDQtdC9INCyIFdPVzY0LCDQvdC1INC90LAg0YTQuNC30LjRh9C10YHQutC+0LkgMzIt0LHQuNGC0L3QvtC5INCe0KEg0LjQu9C4IEFSTS4gTGludXggcHJldmlldyDRgdC+0YXRgNCw0L3Rj9C10YIg0L7Qs9GA0LDQvdC40YfQtdC90L3Ri9C5INC90LDQsdC+0YAg0YTRg9C90LrRhtC40Lkg0Lgg0L3QtSDQt9Cw0Y/QstC70Y/QtdGCIG5hdGl2ZSBXYXlsYW5kLCBEUk0sINC30LDQs9GA0YPQt9C60LgsINC/0YDQvtC40LfQstC+0LvRjNC90YvQtSBDUlgv0LzQsNCz0LDQt9C40L0g0YDQsNGB0YjQuNGA0LXQvdC40Lkg0LjQu9C4INC/0L7Qu9C90YPRjiDRgdC+0LLQvNC10YHRgtC40LzQvtGB0YLRjCBXaW5kb3dzLiDQntCx0YnQtdCz0L4gTG9hZEV4dGVuc2lvbiBBUEkg0LIgQ0VGIEFsbG95INGN0YLQvtC5INCy0LXRgNGB0LjQuCDQvdC10YIuINCd0LXRgiDQv9GA0LjQvdGD0LTQuNGC0LXQu9GM0L3QvtC5INGD0YHRgtCw0L3QvtCy0LrQuCwg0L7RgtC60LvRjtGH0LXQvdC40Y8gc2FuZGJveC9UTFMg0LjQu9C4INC+0LHRhdC+0LTQvtCyINC30LDRidC40YLRiyDRgdCw0LnRgtCwLiDQndC1INC30LDRj9Cy0LvRj9C10YLRgdGPINC/0L7Qu9C90LDRjyDQt9Cw0YnQuNGC0LAg0L7RgiDQstGB0LXRhSDQstGA0LXQtNC+0L3QvtGB0L3Ri9GFINGB0YLRgNCw0L3QuNGGLgoKW9CY0YHRhdC+0LTQvdC40LpdKGh0dHBzOi8vZ2l0aHViLmNvbS95dGthampqLWxhbmcvQ0hST01FLVJVU1QvdHJlZS9iZWJkNGU2NDkwYjcxNTFhZjYyYmEyYWQzMTQ0Yzg5OWZmYmYyZTRmKSDCtyBb0KLQtdC60YPRidC40LkgYmV0YS3QutCw0L3QsNC7XShodHRwczovL2dpdGh1Yi5jb20veXRrYWpqai1sYW5nL0NIUk9NRS1SVVNUL2Jsb2IvbWFpbi9CRVRBLm1kKSDCtyBb0JDRgNGF0LjRgtC10LrRgtGD0YDQsF0oaHR0cHM6Ly9naXRodWIuY29tL3l0a2FqamotbGFuZy9DSFJPTUUtUlVTVC9ibG9iL2JlYmQ0ZTY0OTBiNzE1MWFmNjJiYTJhZDMxNDRjODk5ZmZiZjJlNGYvQVJDSElURUNUVVJFLm1kKQo=
+          NOTES_BASE64
+          check_tag() {
+            local ref
+            ref=$(git ls-remote --tags origin "refs/tags/$tag") || return 1
+            [[ "$ref" == "$TESTED"$'\t'"refs/tags/$tag" ]]
+          }
+          # Create a new tag at the tested SHA; never update an existing tag.
+          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$tag" -f "sha=$TESTED" >/dev/null
+          check_tag
+          # Upload as draft first. A failed upload never exposes a public partial release.
+          gh release create "$tag" --verify-tag --draft --prerelease --latest=false --title "Chrome-Rust $tag (CEF beta)" --notes-file "$p/release-notes.md" deliver/x64/portable/Chrome-Rust-CEF-0.1.0-beta.6-windows-x64.zip deliver/x64/portable/SHA256SUMS-x64.txt deliver/x64/setup/Chrome-Rust-CEF-0.1.0-beta.6-Setup-x64.exe deliver/x64/setup/SHA256-Setup-x64.txt deliver/x86/portable/Chrome-Rust-CEF-0.1.0-beta.6-windows-x86.zip deliver/x86/portable/SHA256SUMS-x86.txt deliver/x86/setup/Chrome-Rust-CEF-0.1.0-beta.6-Setup-x86.exe deliver/x86/setup/SHA256-Setup-x86.txt deliver/linux/preview/Chrome-Rust-CEF-0.1.0-beta.6-linux-x64-preview.tar.gz deliver/linux/preview/SHA256SUMS-linux-x64.txt
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$p/after-releases.json"
+          release_id=$(python3 - "$p/after-releases.json" "$tag" <<'PYDRAFTID'
+          import json,sys
+          pages=json.load(open(sys.argv[1]))
+          if not isinstance(pages,list) or not all(isinstance(page,list) for page in pages):
+              raise SystemExit("Release listing malformed")
+          matches=[r for page in pages for r in page if r["tag_name"]==sys.argv[2]]
+          if len(matches)!=1:
+              raise SystemExit("Expected exactly one newly created draft for exact tag")
+          r=matches[0]
+          if r["draft"] is not True or r["prerelease"] is not True or type(r["id"]) is not int or r["id"]<=0 or r["name"]!=f"Chrome-Rust {sys.argv[2]} (CEF beta)":
+              raise SystemExit("Draft identity mismatch; do not retry writes")
+          print(r["id"])
+          PYDRAFTID
+          )
+          [[ "$release_id" =~ ^[1-9][0-9]*$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" > "$p/draft.json"
+          python3 - "$p/proof.json" "$p/draft.json" "$release_id" <<'PYRELEASE'
+          import hashlib,json,pathlib,sys
+          proof=json.load(open(sys.argv[1]));release=json.load(open(sys.argv[2]))
+          if release["id"]!=int(sys.argv[3]) or release["tag_name"]!=proof["tag"] or release["prerelease"] is not True or release["draft"] is not True or release["name"]!=f'Chrome-Rust {proof["tag"]} (CEF beta)':
+              raise SystemExit("Release identity mismatch; do not retry writes")
+          expected={}
+          for arch,d in proof["architectures"].items():
+              for kind,a in d["artifacts"].items():
+                  directory=pathlib.Path("deliver")/arch/kind
+                  expected[a["file"]]=(a["inner_sha256"],(directory/a["file"]).stat().st_size)
+                  b=(directory/a["sidecar"]).read_bytes()
+                  expected[a["sidecar"]]=(hashlib.sha256(b).hexdigest(),len(b))
+          actual={a["name"]:a for a in release["assets"]}
+          asset_ids=[a["id"] for a in release["assets"]]
+          if set(actual)!=set(expected) or len(actual)!=len(release["assets"]) or len(set(asset_ids))!=len(asset_ids) or any(type(i) is not int or i<=0 for i in asset_ids):
+              raise SystemExit("Release asset names mismatch; do not retry writes")
+          for name,(sha,size) in expected.items():
+              a=actual[name]
+              if a["state"]!="uploaded" or a["digest"]!="sha256:"+sha or a["size"]!=size:
+                  raise SystemExit("Release asset digest/size mismatch; inspect result, do not retry writes")
+          print("Verified exact artifact names, sizes and digests before public release.")
+          PYRELEASE
+          # Commit only the exact numeric draft ID after rechecking the immutable tag.
+          check_tag
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" -F draft=false -F prerelease=true -f make_latest=false > "$p/publish-response.json"
+          check_tag
+          gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" > "$p/published.json"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > "$p/public-tag.json"
+          python3 - "$p/draft.json" "$p/published.json" "$p/public-tag.json" "$p/publish-response.json" <<'PYPUBLIC'
+          import json,sys
+          draft=json.load(open(sys.argv[1]));public=json.load(open(sys.argv[2]))
+          tag_lookup=json.load(open(sys.argv[3]));response=json.load(open(sys.argv[4]))
+          if public["id"]!=draft["id"] or tag_lookup["id"]!=draft["id"] or response["id"]!=draft["id"] or public["tag_name"]!=draft["tag_name"] or tag_lookup["tag_name"]!=draft["tag_name"] or public["draft"] is not False or public["prerelease"] is not True:
+              raise SystemExit("Public release identity mismatch; inspect, do not retry writes")
+          def assets(r):return sorted((a["id"],a["name"],a["size"],a["digest"],a["state"]) for a in r["assets"])
+          if assets(draft)!=assets(public) or assets(public)!=assets(tag_lookup):
+              raise SystemExit("Public release assets differ from verified draft; inspect, do not retry writes")
+          print("Verified public prerelease and all immutable assets.")
+          PYPUBLIC
+          check_tag
