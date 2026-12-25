@@ -48,10 +48,10 @@ $pythonCommand = (Get-Command $Python -CommandType Application -ErrorAction Stop
 if ([string]::IsNullOrWhiteSpace($pythonCommand)) { throw 'Python application not found.' }
 $qa = Join-Path ([System.IO.Path]::GetTempPath()) ('ChromeRust-QA-' + [Guid]::NewGuid().ToString('N'))
 $profile = Join-Path $qa 'profile'
-$downloads = Join-Path $qa 'downloads'
+$downloadDirectory = Join-Path $qa 'downloads'
 $ready = Join-Path $qa 'manifest.json'
 $log = Join-Path $qa 'requests.jsonl'
-New-Item -ItemType Directory -Path $profile,$downloads -Force | Out-Null
+New-Item -ItemType Directory -Path $profile,$downloadDirectory -Force | Out-Null
 $server = $null
 $browser = $null
 $passed = $false
@@ -66,7 +66,7 @@ try {
     $manifest = Get-Content -LiteralPath $ready -Raw | ConvertFrom-Json
     if ($manifest.base_url -notmatch '^http://127\.0\.0\.1:[0-9]+$') { throw 'Invalid fixture URL.' }
     $startUrl = [string]$manifest.start_url
-    $browser = Start-Process -FilePath $exePath -ArgumentList @('--profile-dir', ('"' + $profile + '"'), '--download-dir', ('"' + $downloads + '"'), '--start-url', $startUrl) -WorkingDirectory $bundle -PassThru
+    $browser = Start-Process -FilePath $exePath -ArgumentList @('--profile-dir', ('"' + $profile + '"'), '--download-dir', ('"' + $downloadDirectory + '"'), '--start-url', $startUrl) -WorkingDirectory $bundle -PassThru
     $deadline = (Get-Date).AddSeconds($StartupSeconds)
     $readyWindow = $false
     while ((Get-Date) -lt $deadline) {
@@ -88,16 +88,16 @@ try {
     Write-Host "QA directory: $qa"
     Write-Host "Loopback fixture: $($manifest.base_url)"
     if ($Extended) {
-        & (Join-Path $PSScriptRoot 'extended-controls.ps1') -Browser $browser -Manifest $manifest -RequestLog $log -DownloadDirectory $downloads -QaDirectory $qa -TimeoutSeconds 45
+        & (Join-Path $PSScriptRoot 'extended-controls.ps1') -Browser $browser -Manifest $manifest -RequestLog $log -DownloadDirectory $downloadDirectory -QaDirectory $qa -TimeoutSeconds 45
     }
     if ($Downloads) {
-        & (Join-Path $PSScriptRoot 'download-controls.ps1') -Browser $browser -Manifest $manifest -RequestLog $log -DownloadDirectory $downloads -QaDirectory $qa -TimeoutSeconds 90
+        & (Join-Path $PSScriptRoot 'download-controls.ps1') -Browser $browser -Manifest $manifest -RequestLog $log -DownloadDirectory $downloadDirectory -QaDirectory $qa -TimeoutSeconds 90
     }
     if ($Media) {
-        & (Join-Path $PSScriptRoot 'media-controls.ps1') -Browser $browser -Manifest $manifest -RequestLog $log -DownloadDirectory $downloads -QaDirectory $qa -TimeoutSeconds 45
+        & (Join-Path $PSScriptRoot 'media-controls.ps1') -Browser $browser -Manifest $manifest -RequestLog $log -DownloadDirectory $downloadDirectory -QaDirectory $qa -TimeoutSeconds 45
     }
     if ($SessionRestart) {
-        & (Join-Path $PSScriptRoot 'session-restart.ps1') -Browser $browser -Manifest $manifest -RequestLog $log -ProfileDirectory $profile -DownloadDirectory $downloads -QaDirectory $qa -Exe $exePath -TimeoutSeconds 60
+        & (Join-Path $PSScriptRoot 'session-restart.ps1') -Browser $browser -Manifest $manifest -RequestLog $log -ProfileDirectory $profile -DownloadDirectory $downloadDirectory -QaDirectory $qa -Exe $exePath -TimeoutSeconds 60
     } elseif ($Manual) {
         Write-Host 'Run manual checklist in qa/README.md. Quit browser normally when done.'
         Read-Host 'Press Enter after manually closing browser'
