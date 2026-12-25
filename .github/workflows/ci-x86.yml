@@ -36,6 +36,9 @@ jobs:
       - run: cargo test --locked --lib
       - run: cargo clippy --locked --target i686-pc-windows-msvc --features cef_i686/dox --all-targets -- -D warnings
       - run: python -B -m unittest discover -s qa -p 'test_*fixture.py' -v
+      - name: Video timestamp fractional precision regression (offline)
+        shell: pwsh
+        run: ./qa/test-video-timing.ps1
       - run: python -B -m unittest discover -s tools -p 'test_cef_architecture.py' -v
       - run: rustc --edition 2024 --test qa/window-layout-tests.rs -o target/layout-tests && target/layout-tests
 

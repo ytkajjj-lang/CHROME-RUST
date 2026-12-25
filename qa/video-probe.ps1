@@ -4,6 +4,7 @@ param(
     [int]$TimeoutSeconds = 45
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'video-timing.ps1')
 if ($env:OS -ne 'Windows_NT') { throw 'Video probe requires Windows.' }
 if ($TimeoutSeconds -lt 20 -or $TimeoutSeconds -gt 90) { throw 'Invalid timeout.' }
 $exePath = (Resolve-Path -LiteralPath $Exe).Path
@@ -110,7 +111,7 @@ try {
                         ($last.media - $first.media) -ge 2.5 -and ($last.seconds - $first.seconds) -ge 2.5 -and
                         ($last.presented - $first.presented) -ge 30 -and ($last.total - $first.total) -ge 30 -and
                         $last.dropped -ge $first.dropped -and $last.dropped -le $last.total) {
-                        $ms = { param($row) [Math]::Round(([DateTime]::Parse($row.time_utc).ToUniversalTime()-$PhaseStart).TotalMilliseconds,1) }
+                        $ms = { param($row) Get-VideoElapsedMilliseconds $row.time_utc $PhaseStart (($TimeoutSeconds*2+10)*1000) }
                         return [pscustomobject]@{
                             stream=$Stream; width=$last.width; height=$last.height;
                             page_request_start_ms=(& $ms $pageStart[0]); page_response_completed_ms=(& $ms $pageFinish[0]);
